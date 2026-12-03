@@ -62,6 +62,24 @@ test('popup referencia somente IDs existentes e não reinjeta content scripts', 
   assert.match(popup, /Não foi possível comunicar com a extensão dentro do WhatsApp Web/);
 });
 
+test('configuração do Apps Script valida e persiste os campos antes dos botões confirmarem sucesso', () => {
+  const html = fs.readFileSync(path.join(root, 'popup/popup.html'), 'utf8');
+  const popup = fs.readFileSync(path.join(root, 'popup/popup.js'), 'utf8');
+  assert.match(html, /id="sheetDeploymentId"/);
+  assert.match(html, /id="sheetUrl" type="url"/);
+  assert.match(html, /id="saveSheets"/);
+  assert.match(html, /id="testSheets"/);
+  assert.match(popup, /function sheetCredentials\(\)/);
+  assert.match(popup, /endpoint\.protocol !== 'https:'/);
+  assert.ok(popup.includes("/\\/macros\\/s\\/[^/]+\\/exec$/"));
+  assert.match(popup, /\$\('saveSheets'\)\.onclick = async/);
+  assert.match(popup, /\$\('saveSheets'\)\.onclick[\s\S]*?sheetCredentials\(\)[\s\S]*?persistSettings\(\)/);
+  assert.match(popup, /\$\('testSheets'\)\.onclick = async/);
+  assert.match(popup, /\$\('testSheets'\)\.onclick[\s\S]*?persistSettings\(\)[\s\S]*?method: 'POST'/);
+  assert.match(popup, /function persistSettings\(\)/);
+  assert.match(popup, /Não foi possível salvar as configurações/);
+});
+
 test('V11 exige confirmação e aplica uma segunda barreira para telefones inválidos', () => {
   const popup = fs.readFileSync(path.join(root, 'popup/popup.js'), 'utf8');
   const content = fs.readFileSync(path.join(root, 'content/content-legacy.js'), 'utf8');

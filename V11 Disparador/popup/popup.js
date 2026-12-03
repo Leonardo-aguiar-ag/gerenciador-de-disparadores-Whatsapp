@@ -213,7 +213,8 @@ function loadSettingsForm() {
   document.querySelectorAll('.weekday').forEach(x => x.checked = (cfg.weekdays || [1,2,3,4,5]).includes(Number(x.value))); updateDispatchControls();
 }
 function collectSettings() { const minDelay = Math.max(15, Math.min(30, Number($('minDelay').value) || 15)); const maxDelay = Math.max(minDelay, Math.min(30, Number($('maxDelay').value) || 30)); $('minDelay').value = minDelay; $('maxDelay').value = maxDelay; return { ...cfg, mode: 'web', minDelay, maxDelay, pauseEvery: Number($('pauseEvery').value), pauseMinutes: Number($('pauseMinutes').value), businessEnabled: $('businessEnabled').checked, businessStart: $('businessStart').value, businessEnd: $('businessEnd').value, weekdays: [...document.querySelectorAll('.weekday:checked')].map(x => Number(x.value)), ignoreDuplicates: $('ignoreDuplicates').checked, sentDays: Number($('sentDays').value), warmupEnabled: $('warmupEnabled').checked, warmupStart: $('warmupStart').value, defaultCountry: String($('defaultCountry').value || '55').replace(/\D/g, '').slice(0,4) || '55', sheetDeploymentId: $('sheetDeploymentId').value.trim(), sheetUrl: $('sheetUrl').value.trim(), sheetApiKey: $('sheetApiKey').value, scriptCategory: $('scriptCategory').value.trim(), scriptProduct: $('scriptProduct').value.trim(), scriptPurpose: $('scriptPurpose').value.trim(), scriptPool: getScriptPool(), scriptName: $('scriptName').value, contacts: $('contacts').value, batchLists: $('batchLists').value, batchName: $('batchName').value, filters: { ...(cfg.filters || {}), query: $('logSearch').value || '' } }; }
-async function saveSettings(silent = false) { cfg = collectSettings(); await new Promise(r => chrome.runtime.sendMessage({ type: 'settings:set', data: cfg }, r)); if (!silent) msg('configurações salvas'); }
+async function persistSettings() { const response = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'settings:set', data: cfg }, resolve)); if (!response?.ok) throw new Error(response?.error || 'Não foi possível salvar as configurações.'); cfg = response.data || cfg; return cfg; }
+async function saveSettings(silent = false) { cfg = collectSettings(); await persistSettings(); if (!silent) msg('configurações salvas'); }
 let draftSaveTimer = null;
 function persistDraftSoon() { clearTimeout(draftSaveTimer); draftSaveTimer = setTimeout(async () => { cfg.scriptPool = getScriptPool(); cfg.scriptName = $('scriptName').value; cfg.scriptCategory = $('scriptCategory').value; cfg.scriptProduct = $('scriptProduct').value; cfg.scriptPurpose = $('scriptPurpose').value; cfg.contacts = $('contacts').value; cfg.batchLists = $('batchLists').value; cfg.batchName = $('batchName').value; await saveSettings(true); }, 250); }
 function bindDraftPersistence() { document.querySelectorAll('.script-variation').forEach(x => x.oninput = persistDraftSoon); ['scriptName','scriptCategory','scriptProduct','scriptPurpose','contacts','batchLists','batchName'].forEach(id => $(id).oninput = persistDraftSoon); if ($('requiredFields')) $('requiredFields').oninput = () => { cfg.requiredContactFields = $('requiredFields').value; persistDraftSoon(); }; }
@@ -500,7 +501,7 @@ function sheetCredentials() {
   if (!$('sheetDeploymentId').value.trim()) $('sheetDeploymentId').value = deploymentId;
   return { endpoint, deploymentId, apiKey };
 }
-$('saveSheets').onclick = async () => { try { cfg = collectSettings(); await new Promise(resolve => chrome.runtime.sendMessage({ type: 'settings:set', data: cfg }, resolve)); msg('configuração do Sheets salva localmente'); } catch (error) { msg(error.message, true); } };
+$('saveSheets').onclick = async () => { try { sheetCredentials(); cfg = collectSettings(); await persistSettings(); msg('configuração do Sheets salva localmente'); } catch (error) { msg(`Falha ao salvar: ${error.message}`, true); } };
 $('testSheets').onclick = async () => {
   $('sheetsStatus').textContent = 'Solicitando acesso e testando…';
   let credentials, permissionRequest;
@@ -512,7 +513,7 @@ $('testSheets').onclick = async () => {
   } catch (error) { $('sheetsStatus').textContent = `Falha no teste: ${error.message}`; return; }
   try {
     if (!await permissionRequest) throw new Error('A permissão de host foi negada. Nenhuma chamada foi feita.');
-    cfg = collectSettings(); await new Promise(resolve => chrome.runtime.sendMessage({ type: 'settings:set', data: cfg }, resolve));
+    cfg = collectSettings(); await persistSettings();
     const { endpoint, deploymentId, apiKey } = credentials;
     const response = await fetch(endpoint, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ deploymentId, apiKey, type: 'connection_test' }), signal: AbortSignal.timeout(12000) }); const result = await response.json();
     if (!response.ok || !result.ok) throw new Error(result.message || `Apps Script retornou ${response.status}`); $('sheetsStatus').textContent = 'Conexão OK · teste POST concluído; nenhum contato ou snapshot foi enviado.';

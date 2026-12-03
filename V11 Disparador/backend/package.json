@@ -1,6 +1,6 @@
 {
   "name": "gerenciador-disparadores-v11-backend",
-  "version": "11.0.1",
+  "version": "11.0.2",
   "private": true,
   "description": "Backend modular com SQLite, fila, CRM, simulação e Cloud API para a V11",
   "type": "module",
