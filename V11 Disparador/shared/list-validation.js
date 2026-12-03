@@ -59,8 +59,8 @@ function addIssue(contact, severity, code, message) {
  * Valida registros sem iniciar envios. Linhas totalmente vazias são ignoradas pelo parser;
  * recordNumber identifica o registro não vazio, inclusive quando uma célula CSV contém quebras.
  */
-export function analyzeContactList(contactsText, { requiredFields = [], scripts = [] } = {}) {
-  const parsed = parseContactList(contactsText);
+export function analyzeContactList(contactsText, { requiredFields = [], scripts = [], defaultCountry = '55' } = {}) {
+  const parsed = parseContactList(contactsText, defaultCountry);
   const required = toRequiredFieldList(requiredFields);
   const templateFields = extractTemplateFields(scripts);
   const seenPhones = new Map();
@@ -87,7 +87,7 @@ export function analyzeContactList(contactsText, { requiredFields = [], scripts 
       addIssue(contact, 'error', 'phone_missing', 'Telefone vazio.');
     } else if (!PHONE_CHARACTERS.test(rawPhone)) {
       addIssue(contact, 'error', 'phone_characters', 'Telefone contém letras, ramal ou símbolos não aceitos; revise o valor original.');
-    } else if (!isValidPhone(rawPhone)) {
+    } else if (!isValidPhone(rawPhone, defaultCountry)) {
       addIssue(contact, 'error', 'phone_format', 'Telefone fora do formato estrutural aceito. Confira país, DDD e quantidade de dígitos.');
     } else if (/[^\d]/.test(rawPhone)) {
       addIssue(contact, 'warning', 'phone_normalized', `Formatação será normalizada para ${contact.phone}.`);

@@ -15,6 +15,16 @@ test('content scripts são declarados uma única vez e na ordem correta', () => 
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
   const contentScripts = ['content/whatsapp-adapter.js', 'content/content-legacy.js'];
 
+  assert.deepEqual(manifest.permissions, ['storage', 'tabs', 'alarms', 'notifications', 'downloads']);
+  assert.deepEqual(manifest.host_permissions, ['https://web.whatsapp.com/*']);
+  assert.deepEqual(manifest.optional_host_permissions, [
+    'http://localhost/*',
+    'http://127.0.0.1/*',
+    'https://script.google.com/*',
+    'https://script.googleusercontent.com/*'
+  ]);
+  assert.ok(!manifest.permissions.includes('activeTab'));
+
   assert.deepEqual(manifest.content_scripts, [{
     matches: ['https://web.whatsapp.com/*'],
     js: contentScripts,
@@ -41,9 +51,12 @@ test('popup referencia somente IDs existentes e não reinjeta content scripts', 
   const missing = [...new Set(references)].filter(id => !ids.has(id) && !optionalIds.has(id));
 
   assert.deepEqual(missing, [], `IDs do popup não encontrados no HTML: ${missing.join(', ')}`);
-  const previewHandler = popup.match(/\$\('preview'\)\.onclick = ([^\n]+)/)?.[1] || '';
+  const previewStart = popup.indexOf("$('preview').onclick =");
+  const previewEnd = popup.indexOf('function localDateKey', previewStart);
+  const previewHandler = previewStart >= 0 && previewEnd > previewStart ? popup.slice(previewStart, previewEnd) : '';
   assert.match(previewHandler, /renderListValidation\(analyzeContactList/);
   assert.doesNotMatch(previewHandler, /dispatchOnWhatsApp|dispatch\(/, 'a prévia da lista não deve enviar contatos');
+  assert.match(html, /teste autenticado via POST verifica a conexão sem inserir snapshot nem enviar contatos/);
   assert.doesNotMatch(popup, /\$\(['"]#/);
   assert.doesNotMatch(popup, /chrome\.scripting\.executeScript/);
   assert.match(popup, /Não foi possível comunicar com a extensão dentro do WhatsApp Web/);
@@ -83,8 +96,8 @@ test('parser de contatos respeita CSV com aspas, delimitadores embutidos e campo
   assert.equal(rows[0].valid, false);
   assert.equal(rows[1].phone, '5585999999999');
   assert.equal(rows[1].name, 'Silva, João');
-  assert.equal(rows[1].fields.campo_1, 'cliente; premium');
-  assert.equal(rows[2].fields.campo_1, 'linha 1\nlinha 2');
+  assert.equal(rows[1].fields.observacao, 'cliente; premium');
+  assert.equal(rows[2].fields.observacao, 'linha 1\nlinha 2');
   assert.equal(rows[2].valid, true);
 });
 

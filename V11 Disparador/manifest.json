@@ -6,7 +6,6 @@
   "permissions": [
     "storage",
     "tabs",
-    "activeTab",
     "alarms",
     "notifications",
     "downloads"
@@ -19,10 +18,13 @@
     "type": "module"
   },
   "host_permissions": [
-    "https://web.whatsapp.com/*",
+    "https://web.whatsapp.com/*"
+  ],
+  "optional_host_permissions": [
     "http://localhost/*",
     "http://127.0.0.1/*",
-    "https://api.github.com/*"
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*"
   ],
   "options_ui": {
     "page": "popup/popup.html",

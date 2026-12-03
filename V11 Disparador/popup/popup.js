@@ -7,6 +7,9 @@ const $ = id => document.getElementById(id);
 let cfg = {}, allLogs = [], currentFilter = 'all';
 let runState = { total: 0, rows: [], startedAt: 0, done: 0, success: 0, status: 'Enviando mensagens...', contact: '—', timer: null, poll: null };
 let dispatchPaused = false;
+let dashboardSource = 'local';
+let currentDashboardMetrics = {};
+let sheetsSyncBusy = false;
 const call = (path, options = {}) => new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: 'backend', path, options: { ...options, body: options.body == null ? undefined : JSON.stringify(options.body) } }, r => r?.ok ? resolve(r.data) : reject(new Error(r?.error || 'Backend indisponível'))));
 const msg = (text, error = false) => { $('status').textContent = ` ${text}`; $('status').style.color = error ? 'var(--bad)' : 'var(--ok)'; };
 const clock = formatDuration;
@@ -18,7 +21,21 @@ function pollRun() { clearInterval(runState.poll); runState.poll = setInterval(a
 async function localDispatchLogs() { const result = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:get', keys: ['v10DispatchLogs'] }, resolve)); return result?.data?.v10DispatchLogs || []; }
 async function saveLocalDispatchLog(message) { const logs = await localDispatchLogs(); const status = String(message.status || 'ERRO').toUpperCase(); const isError = ['ERRO', 'INVÁLIDO', 'INVALIDO', 'TIMEOUT', 'FAILED'].includes(status); const item = { created_at: new Date().toISOString(), level: isError ? 'error' : 'info', event: `web.${status.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`, details: { name: message.nome || '', phone: message.numero || '', status, reason: message.reason || '', message: message.mensagem || '' } }; await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:set', data: { v10DispatchLogs: [item, ...logs].slice(0, 500) } }, resolve)); return item; }
 async function saveInvalidContactLogs(contacts) { if (!contacts.length) return; const logs = await localDispatchLogs(); const timestamp = Date.now(); const items = contacts.map((contact, index) => ({ created_at: new Date(timestamp + index).toISOString(), level: 'error', event: 'web.invalid', details: { name: contact.name || '', phone: contact.rawPhone || contact.phone || '', status: 'INVÁLIDO', reason: `Registro ${contact.recordNumber || '?'}: ${contact.errors?.map(issue => issue.message).join(' ') || 'Registro inválido; contato não enviado.'}` } })); await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:set', data: { v10DispatchLogs: [...items.reverse(), ...logs].slice(0, 500) } }, resolve)); }
-async function refreshLocalDashboard() { const result = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:get', keys: ['v10DispatchLogs', 'v10LogsHiddenBefore'] }, resolve)); const cutoff = Number(result?.data?.v10LogsHiddenBefore || 0); allLogs = (result?.data?.v10DispatchLogs || []).filter(x => (Date.parse(x.created_at || '') || 0) > cutoff).sort((a, b) => (Date.parse(a.created_at || '') || 0) - (Date.parse(b.created_at || '') || 0)); const ok = allLogs.filter(x => ['ok', 'sent', 'delivered', 'read'].includes(String(x.details?.status || '').toLowerCase())).length; const errors = allLogs.filter(x => x.level === 'error' || ['ERRO', 'INVÁLIDO', 'INVALIDO', 'TIMEOUT', 'FAILED'].includes(String(x.details?.status || '').toUpperCase())).length; $('mTotal').textContent = allLogs.length; $('mOk').textContent = ok; $('mErrors').textContent = errors; $('mResponded').textContent = 0; $('mTyping').textContent = 0; $('conversion').textContent = allLogs.length ? `${Math.round((ok / allLogs.length) * 100)}% de entrega` : 'Sem dados'; renderLogs(); renderChart(); }
+function localDashboardStats() {
+  const statuses = allLogs.map(x => String(x.details?.status || '').toUpperCase());
+  const processed = statuses.filter(status => ['OK','ERRO','INVÁLIDO','INVALIDO','TIMEOUT','FAILED'].includes(status)).length;
+  const failed = statuses.filter(status => ['ERRO','INVÁLIDO','INVALIDO','TIMEOUT','FAILED'].includes(status)).length;
+  const blocked = statuses.filter(status => ['INVÁLIDO','INVALIDO','OPT_OUT','DUPLICADO','BLOCKED'].includes(status)).length;
+  const responded = statuses.filter(status => ['REPLY','RESPONDED','INBOUND'].includes(status)).length;
+  return { processed, accepted: 0, delivered: 0, read: 0, responded, responders: responded, failed, blocked, uncertain: 0, simulated: 0, messages: processed, contacts: 0, campaigns: 0, optOuts: 0, deliveryRate: 0, responseRate: 0 };
+}
+function updateDashboardStats(stats = {}) {
+  const value = key => Math.max(0, Number(stats[key] || 0));
+  $('mProcessed').textContent = value('processed'); $('mAccepted').textContent = value('accepted'); $('mDelivered').textContent = value('delivered'); $('mRead').textContent = value('read'); $('mResponded').textContent = value('responded'); $('mErrors').textContent = value('failed'); $('mBlocked').textContent = value('blocked');
+  const delivered = value('delivered'); const responded = value('responded');
+  $('conversion').textContent = delivered ? `${Number(stats.responseRate || 0)}% respostas reais · ${responded} de ${delivered} entregas` : 'Sem entregas confirmadas para calcular respostas';
+}
+async function refreshLocalDashboard() { const result = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:get', keys: ['v10DispatchLogs', 'v10LogsHiddenBefore'] }, resolve)); const cutoff = Number(result?.data?.v10LogsHiddenBefore || 0); allLogs = (result?.data?.v10DispatchLogs || []).filter(x => (Date.parse(x.created_at || '') || 0) > cutoff).sort((a, b) => (Date.parse(a.created_at || '') || 0) - (Date.parse(b.created_at || '') || 0)); if (dashboardSource !== 'backend') { currentDashboardMetrics = localDashboardStats(); updateDashboardStats(currentDashboardMetrics); } renderLogs(); renderChart(); }
 async function restoreActiveDispatch() {
   const result = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:get', keys: ['v10ActiveDispatch', 'v10LastDispatch'] }, resolve));
   let active = result?.data?.v10ActiveDispatch;
@@ -190,18 +207,24 @@ function loadSettingsForm() {
   $('pauseEvery').value = cfg.pauseEvery ?? 20; $('pauseMinutes').value = cfg.pauseMinutes ?? 5; $('businessEnabled').checked = Boolean(cfg.businessEnabled);
   $('businessStart').value = cfg.businessStart || '08:00'; $('businessEnd').value = cfg.businessEnd || '20:00'; $('ignoreDuplicates').checked = cfg.ignoreDuplicates !== false; $('sentDays').value = cfg.sentDays ?? 30;
   $('warmupEnabled').checked = Boolean(cfg.warmupEnabled); $('warmupStart').value = cfg.warmupStart || '';
-  if ($('requiredFields')) $('requiredFields').value = cfg.requiredContactFields || '';
-  document.querySelectorAll('.weekday').forEach(x => x.checked = (cfg.weekdays || [1,2,3,4,5]).includes(Number(x.value)));
-  updateDispatchControls();
+  if ($('requiredFields')) $('requiredFields').value = cfg.requiredContactFields || ''; $('defaultCountry').value = cfg.defaultCountry || '55';
+  $('sheetDeploymentId').value = cfg.sheetDeploymentId || ''; $('sheetUrl').value = cfg.sheetUrl || ''; $('sheetApiKey').value = cfg.sheetApiKey || '';
+  $('scriptCategory').value = cfg.scriptCategory || ''; $('scriptProduct').value = cfg.scriptProduct || ''; $('scriptPurpose').value = cfg.scriptPurpose || '';
+  document.querySelectorAll('.weekday').forEach(x => x.checked = (cfg.weekdays || [1,2,3,4,5]).includes(Number(x.value))); updateDispatchControls();
 }
-function collectSettings() { const minDelay = Math.max(15, Math.min(30, Number($('minDelay').value) || 15)); const maxDelay = Math.max(minDelay, Math.min(30, Number($('maxDelay').value) || 30)); $('minDelay').value = minDelay; $('maxDelay').value = maxDelay; return { ...cfg, mode: 'web', minDelay, maxDelay, pauseEvery: Number($('pauseEvery').value), pauseMinutes: Number($('pauseMinutes').value), businessEnabled: $('businessEnabled').checked, businessStart: $('businessStart').value, businessEnd: $('businessEnd').value, weekdays: [...document.querySelectorAll('.weekday:checked')].map(x => Number(x.value)), ignoreDuplicates: $('ignoreDuplicates').checked, sentDays: Number($('sentDays').value), warmupEnabled: $('warmupEnabled').checked, warmupStart: $('warmupStart').value, scriptPool: getScriptPool(), scriptName: $('scriptName').value, contacts: $('contacts').value, batchLists: $('batchLists').value, batchName: $('batchName').value, filters: { ...(cfg.filters || {}), query: $('logSearch').value || '' } }; }
+function collectSettings() { const minDelay = Math.max(15, Math.min(30, Number($('minDelay').value) || 15)); const maxDelay = Math.max(minDelay, Math.min(30, Number($('maxDelay').value) || 30)); $('minDelay').value = minDelay; $('maxDelay').value = maxDelay; return { ...cfg, mode: 'web', minDelay, maxDelay, pauseEvery: Number($('pauseEvery').value), pauseMinutes: Number($('pauseMinutes').value), businessEnabled: $('businessEnabled').checked, businessStart: $('businessStart').value, businessEnd: $('businessEnd').value, weekdays: [...document.querySelectorAll('.weekday:checked')].map(x => Number(x.value)), ignoreDuplicates: $('ignoreDuplicates').checked, sentDays: Number($('sentDays').value), warmupEnabled: $('warmupEnabled').checked, warmupStart: $('warmupStart').value, defaultCountry: String($('defaultCountry').value || '55').replace(/\D/g, '').slice(0,4) || '55', sheetDeploymentId: $('sheetDeploymentId').value.trim(), sheetUrl: $('sheetUrl').value.trim(), sheetApiKey: $('sheetApiKey').value, scriptCategory: $('scriptCategory').value.trim(), scriptProduct: $('scriptProduct').value.trim(), scriptPurpose: $('scriptPurpose').value.trim(), scriptPool: getScriptPool(), scriptName: $('scriptName').value, contacts: $('contacts').value, batchLists: $('batchLists').value, batchName: $('batchName').value, filters: { ...(cfg.filters || {}), query: $('logSearch').value || '' } }; }
 async function saveSettings(silent = false) { cfg = collectSettings(); await new Promise(r => chrome.runtime.sendMessage({ type: 'settings:set', data: cfg }, r)); if (!silent) msg('configurações salvas'); }
 let draftSaveTimer = null;
-function persistDraftSoon() { clearTimeout(draftSaveTimer); draftSaveTimer = setTimeout(async () => { cfg.scriptPool = getScriptPool(); cfg.scriptName = $('scriptName').value; cfg.contacts = $('contacts').value; cfg.batchLists = $('batchLists').value; cfg.batchName = $('batchName').value; await saveSettings(true); }, 250); }
-function bindDraftPersistence() { document.querySelectorAll('.script-variation').forEach(x => x.oninput = persistDraftSoon); $('scriptName').oninput = persistDraftSoon; $('contacts').oninput = persistDraftSoon; $('batchLists').oninput = persistDraftSoon; $('batchName').oninput = persistDraftSoon; if ($('requiredFields')) $('requiredFields').oninput = () => { cfg.requiredContactFields = $('requiredFields').value; persistDraftSoon(); }; }
+function persistDraftSoon() { clearTimeout(draftSaveTimer); draftSaveTimer = setTimeout(async () => { cfg.scriptPool = getScriptPool(); cfg.scriptName = $('scriptName').value; cfg.scriptCategory = $('scriptCategory').value; cfg.scriptProduct = $('scriptProduct').value; cfg.scriptPurpose = $('scriptPurpose').value; cfg.contacts = $('contacts').value; cfg.batchLists = $('batchLists').value; cfg.batchName = $('batchName').value; await saveSettings(true); }, 250); }
+function bindDraftPersistence() { document.querySelectorAll('.script-variation').forEach(x => x.oninput = persistDraftSoon); ['scriptName','scriptCategory','scriptProduct','scriptPurpose','contacts','batchLists','batchName'].forEach(id => $(id).oninput = persistDraftSoon); if ($('requiredFields')) $('requiredFields').oninput = () => { cfg.requiredContactFields = $('requiredFields').value; persistDraftSoon(); }; }
 
-async function refreshDashboard() { await refreshLocalDashboard(); msg('modo local · WhatsApp Web'); }
-let dashboardLocalTimer = setInterval(() => { if ($('dashboard')?.classList.contains('active')) refreshLocalDashboard().catch(() => {}); }, 1000);
+async function refreshDashboard() {
+  dashboardSource = 'local'; await refreshLocalDashboard();
+  try { const data = await call('/api/dashboard'); dashboardSource = 'backend'; currentDashboardMetrics = data; updateDashboardStats(data); await syncDashboardToSheets(data); msg(`Dashboard com dados reais · ${data.mode || 'backend'}`); }
+  catch { await syncDashboardToSheets(currentDashboardMetrics); msg('modo local · WhatsApp Web; entrega/resposta não confirmadas'); }
+}
+let dashboardLocalTimer = setInterval(() => { if ($('dashboard')?.classList.contains('active')) refreshLocalDashboard().catch(() => {}); }, 2000);
+let dashboardSyncTimer = setInterval(() => { if ($('dashboard')?.classList.contains('active')) refreshDashboard().catch(() => {}); }, 300000);
 let connectionTimer = setInterval(() => refreshWhatsAppConnection().catch(() => {}), 5000);
 async function refreshWhatsAppConnection() {
   try {
@@ -248,30 +271,22 @@ function renderScriptFields(values = []) { const box = $('scriptFields'); box.in
 function getScriptPool() { return [...document.querySelectorAll('.script-variation')].map(x => x.value.trim()).filter(Boolean); }
 function scriptIdFor(name) { return name.toLowerCase().trim().replace(/[^a-z0-9à-ÿ]+/gi, '-').replace(/^-+|-+$/g, '') || 'scripts-v11'; }
 function renderSavedScripts(items = []) {
-  const select = $('savedScripts'); select.replaceChildren();
-  const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = '-- Scripts em Edição --'; select.appendChild(placeholder);
-  items.forEach(x => { const option = document.createElement('option'); option.value = x.id; option.textContent = `${x.name} · versão ${x.version}`; option.dataset.name = x.name || ''; option.dataset.content = JSON.stringify(x.content || []); option.dataset.local = x.local ? 'true' : 'false'; select.appendChild(option); });
+  const select = $('savedScripts'); select.replaceChildren(); const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = '-- Scripts em Edição --'; select.appendChild(placeholder);
+  items.forEach(x => { const option = document.createElement('option'); option.value = x.id; option.textContent = `${x.name} · versão ${x.version}${x.category ? ` · ${x.category}` : ''}`; option.dataset.name = x.name || ''; option.dataset.content = JSON.stringify(x.content || []); option.dataset.local = x.local ? 'true' : 'false'; option.dataset.category = x.category || ''; option.dataset.product = x.product || ''; option.dataset.purpose = x.purpose || ''; select.appendChild(option); });
   const history = $('scriptsList'); history.replaceChildren(); const title = document.createElement('h2'); title.textContent = 'Histórico de versões'; history.appendChild(title);
   if (!items.length) { const empty = document.createElement('p'); empty.className = 'muted'; empty.textContent = 'Nenhuma versão carregada.'; history.appendChild(empty); return; }
-  items.slice(0, 20).forEach(x => { const card = document.createElement('div'); card.className = 'list-card'; const name = document.createElement('b'); name.textContent = x.name || 'Scripts'; const meta = document.createElement('div'); meta.className = 'muted'; meta.textContent = `Versão ${x.version} · ${(x.content || []).length} variação(ões)${x.local ? ' · salva neste dispositivo' : ''}`; card.append(name, meta); history.appendChild(card); });
+  items.slice(0, 20).forEach(x => { const card = document.createElement('div'); card.className = 'list-card'; const name = document.createElement('b'); name.textContent = x.name || 'Scripts'; const meta = document.createElement('div'); meta.className = 'muted'; meta.textContent = `Versão ${x.version} · ${(x.content || []).length} variação(ões)${x.category ? ` · ${x.category}` : ''}${x.product ? ` · ${x.product}` : ''}${x.purpose ? ` · ${x.purpose}` : ''}${x.local ? ' · salva neste dispositivo' : ''}`; card.append(name, meta); history.appendChild(card); });
 }
 async function loadSavedScripts() { const localItems = Array.isArray(cfg.scriptVersions) ? cfg.scriptVersions : []; let items = localItems; try { const d = await call('/api/scripts'); const remoteItems = d.data || []; const remoteIds = new Set(remoteItems.map(x => x.id)); items = [...remoteItems, ...localItems.filter(x => x.local && !remoteIds.has(x.id))]; cfg.scriptVersions = items; await saveSettings(true); } catch { /* backend opcional: as versões locais continuam disponíveis */ } renderSavedScripts(items); }
- $('savedScripts').onchange = e => { const o = e.target.selectedOptions[0]; if (!o?.dataset.content) return; renderScriptFields(JSON.parse(o.dataset.content)); $('scriptName').value = o.dataset.name || ''; persistDraftSoon(); };
-async function saveScriptVersion(name, content) {
-  const scriptId = scriptIdFor(name);
-  const localVersion = { id: `local-${Date.now()}`, scriptId, version: (cfg.scriptVersions || []).filter(x => x.scriptId === scriptId).length + 1, name, content, createdAt: new Date().toISOString(), local: true };
-  let saved = localVersion;
-  let localOnly = true;
-  try { saved = await call('/api/scripts', { method: 'POST', body: { scriptId, name, content } }); localOnly = false; } catch {}
-  cfg.scriptPool = content;
-  cfg.scriptName = name;
-  cfg.scriptVersions = [saved, ...(cfg.scriptVersions || []).filter(x => x.id !== saved.id)];
-  await saveSettings(true);
-  renderSavedScripts(cfg.scriptVersions);
-  $('savedScripts').value = saved.id;
-  return { saved, localOnly };
+$('savedScripts').onchange = e => { const o = e.target.selectedOptions[0]; if (!o?.dataset.content) return; renderScriptFields(JSON.parse(o.dataset.content)); $('scriptName').value = o.dataset.name || ''; $('scriptCategory').value = o.dataset.category || ''; $('scriptProduct').value = o.dataset.product || ''; $('scriptPurpose').value = o.dataset.purpose || ''; persistDraftSoon(); };
+async function saveScriptVersion(name, content, metadata = {}) {
+  const scriptId = scriptIdFor(name); const fields = { category: String(metadata.category || '').trim(), product: String(metadata.product || '').trim(), purpose: String(metadata.purpose || '').trim() };
+  const localVersion = { id: `local-${Date.now()}`, scriptId, version: (cfg.scriptVersions || []).filter(x => x.scriptId === scriptId).length + 1, name, content, ...fields, createdAt: new Date().toISOString(), local: true }; let saved = localVersion; let localOnly = true;
+  try { saved = await call('/api/scripts', { method: 'POST', body: { scriptId, name, content, ...fields } }); localOnly = false; } catch {}
+  cfg.scriptPool = content; cfg.scriptName = name; Object.assign(cfg, { scriptCategory: fields.category, scriptProduct: fields.product, scriptPurpose: fields.purpose }); cfg.scriptVersions = [saved, ...(cfg.scriptVersions || []).filter(x => x.id !== saved.id)];
+  await saveSettings(true); renderSavedScripts(cfg.scriptVersions); $('savedScripts').value = saved.id; return { saved, localOnly };
 }
-$('saveScripts').onclick = async () => { try { const name = $('scriptName').value.trim() || 'Scripts V11'; const content = getScriptPool(); if (!content.length) return alert('Preencha pelo menos uma variação.'); const { localOnly } = await saveScriptVersion(name, content); msg(localOnly ? 'scripts salvos neste dispositivo; backend indisponível' : 'scripts salvos'); } catch (e) { msg(e.message, true); } };
+$('saveScripts').onclick = async () => { try { const name = $('scriptName').value.trim() || 'Scripts V11'; const content = getScriptPool(); if (!content.length) return alert('Preencha pelo menos uma variação.'); const { localOnly } = await saveScriptVersion(name, content, { category: $('scriptCategory').value, product: $('scriptProduct').value, purpose: $('scriptPurpose').value }); msg(localOnly ? 'scripts salvos neste dispositivo; backend indisponível' : 'scripts salvos'); } catch (e) { msg(e.message, true); } };
 $('clearScripts').onclick = async () => { if (!confirm('Limpar as 20 variações do rascunho?')) return; renderScriptFields(); $('scriptName').value = ''; cfg.scriptPool = []; cfg.scriptName = ''; await saveSettings(true); msg('rascunho de scripts limpo e salvo'); };
 $('deleteScripts').onclick = async () => { const select = $('savedScripts'); const id = select.value; if (!id) return msg('Selecione uma versão salva para excluir', true); if (!confirm('Excluir a versão selecionada?')) return; try { const option = select.selectedOptions[0]; if (option?.dataset.local !== 'true') { try { await call(`/api/scripts/${encodeURIComponent(id)}`, { method: 'DELETE' }); } catch (e) { return msg(e.message, true); } } cfg.scriptVersions = (cfg.scriptVersions || []).filter(x => x.id !== id); renderScriptFields(); $('scriptName').value = ''; cfg.scriptPool = []; cfg.scriptName = ''; await saveSettings(true); renderSavedScripts(cfg.scriptVersions); msg('versão excluída'); } catch (e) { msg(e.message, true); } };
 $('exportScripts').onclick = () => { const data = JSON.stringify({ name: $('scriptName').value, scripts: getScriptPool() }, null, 2); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data], { type: 'application/json' })); a.download = `${$('scriptName').value || 'scripts-v11'}.json`; a.click(); };
@@ -288,7 +303,7 @@ $('scriptsFile').onchange = async e => {
     const imported = scripts.slice(0, 20);
     $('scriptName').value = importedName;
     renderScriptFields(imported);
-    const { localOnly } = await saveScriptVersion(importedName, imported);
+    const { localOnly } = await saveScriptVersion(importedName, imported, { category: $('scriptCategory').value, product: $('scriptProduct').value, purpose: $('scriptPurpose').value });
     const extra = scripts.length > imported.length ? ` · ${scripts.length - imported.length} excedente(s) ignorado(s); limite de 20` : '';
     msg(`${imported.length} variação(ões) importada(s) e salvas${localOnly ? ' neste dispositivo' : ''}${extra}`);
   } catch (error) { msg(error.message, true); }
@@ -357,7 +372,10 @@ function renderListValidation(validation) {
     box.appendChild(sample);
   });
 }
-$('preview').onclick = () => renderListValidation(analyzeContactList($('contacts').value, { requiredFields: getRequiredContactFields(), scripts: getScriptPool() }));
+$('preview').onclick = () => {
+  try { renderListValidation(analyzeContactList($('contacts').value, { requiredFields: getRequiredContactFields(), scripts: getScriptPool(), defaultCountry: cfg.defaultCountry || '55' })); }
+  catch (error) { $('previewBox').textContent = `CSV inválido: ${error.message || 'verifique aspas e delimitadores.'}`; }
+};
 function localDateKey(date = new Date()) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`; }
 function successfulLog(log) { return ['OK', 'SENT', 'DELIVERED', 'READ'].includes(String(log.details?.status || '').toUpperCase()); }
 function formatDispatchPreview(plan) {
@@ -407,7 +425,7 @@ async function dispatch(text = $('contacts').value, scriptOverride = null) {
     const sentToday = logs.filter(x => (successfulLog(x) || String(x.details?.status || '').toUpperCase() === 'TIMEOUT') && localDateKey(new Date(x.created_at || 0)) === todayKey).length;
     warmUpLimite = Math.max(0, cap - sentToday);
   }
-  const plan = analyzeDispatch({ contactsText: text, scripts, requiredFields: getRequiredContactFields(), ignoreDuplicates: cfg.ignoreDuplicates !== false, recentlySentPhones: recentlySent, warmupLimit: warmUpLimite, minDelay: Number(cfg.minDelay) || 15, maxDelay: Number(cfg.maxDelay) || 30, pauseEvery: Number(cfg.pauseEvery) || 0, pauseMinutes: Number(cfg.pauseMinutes) || 0 });
+  const plan = analyzeDispatch({ contactsText: text, scripts, requiredFields: getRequiredContactFields(), ignoreDuplicates: cfg.ignoreDuplicates !== false, recentlySentPhones: recentlySent, warmupLimit: warmUpLimite, minDelay: Number(cfg.minDelay) || 15, maxDelay: Number(cfg.maxDelay) || 30, defaultCountry: cfg.defaultCountry || '55', pauseEvery: Number(cfg.pauseEvery) || 0, pauseMinutes: Number(cfg.pauseMinutes) || 0 });
   if (!plan.totalContacts) throw new Error(plan.headerRows.length ? 'A lista contém cabeçalho, mas nenhum registro de contato.' : 'Importe uma lista de contatos.');
   if (!plan.validScriptCount) { await saveInvalidContactLogs(plan.invalidContacts); throw new Error('Cadastre pelo menos um script válido na aba Scripts.'); }
   const preview = formatDispatchPreview(plan);
@@ -473,6 +491,47 @@ $('profileSelect').onchange = async e => { const p = cfg.profiles?.[e.target.val
 $('deleteProfile').onclick = async () => { const name = $('profileSelect').value; if (!name) return; delete cfg.profiles[name]; await saveSettings(true); loadProfiles(); msg('perfil removido'); };
 $('save').onclick = () => saveSettings();
 $('verifyConnection').onclick = async () => { try { const tab = await whatsappTab(); const r = await sendWhatsApp(tab.id, { type: 'whatsapp:status' }); const connected = Boolean(r?.data?.connected); $('connectionStatus').textContent = connected ? 'Conectado ao WhatsApp Web.' : 'A aba foi encontrada, mas a sessão não foi reconhecida.'; $('runConnectionStatus').textContent = connected ? '● Conectado: Conta Autenticada' : '● WhatsApp Web não autenticado'; $('runPhone').textContent = r?.data?.phone || '—'; } catch (e) { $('connectionStatus').textContent = e.message; } };
+function sheetCredentials() {
+  const rawUrl = $('sheetUrl').value.trim(); const apiKey = $('sheetApiKey').value;
+  if (!rawUrl || !apiKey) throw new Error('Informe App da Web URL e chave compartilhada.');
+  const endpoint = new URL(rawUrl); if (endpoint.protocol !== 'https:' || endpoint.hostname !== 'script.google.com' || !/\/macros\/s\/[^/]+\/exec$/.test(endpoint.pathname)) throw new Error('Use a URL HTTPS publicada do Apps Script, normalmente terminada em /macros/s/ID/exec.');
+  const pathId = endpoint.pathname.match(/\/macros\/s\/([^/]+)\/exec$/)?.[1]; const deploymentId = $('sheetDeploymentId').value.trim() || pathId || '';
+  if (!deploymentId) throw new Error('Informe o Código de implantação do Web App.');
+  if (!$('sheetDeploymentId').value.trim()) $('sheetDeploymentId').value = deploymentId;
+  return { endpoint, deploymentId, apiKey };
+}
+$('saveSheets').onclick = async () => { try { cfg = collectSettings(); await new Promise(resolve => chrome.runtime.sendMessage({ type: 'settings:set', data: cfg }, resolve)); msg('configuração do Sheets salva localmente'); } catch (error) { msg(error.message, true); } };
+$('testSheets').onclick = async () => {
+  $('sheetsStatus').textContent = 'Solicitando acesso e testando…';
+  let credentials, permissionRequest;
+  try {
+    credentials = sheetCredentials();
+    const origins = [...new Set([`${credentials.endpoint.origin}/*`, 'https://script.googleusercontent.com/*'])];
+    // A solicitação começa sincronamente no gesto do usuário, como exige a API de permissões.
+    permissionRequest = chrome.permissions.request({ origins });
+  } catch (error) { $('sheetsStatus').textContent = `Falha no teste: ${error.message}`; return; }
+  try {
+    if (!await permissionRequest) throw new Error('A permissão de host foi negada. Nenhuma chamada foi feita.');
+    cfg = collectSettings(); await new Promise(resolve => chrome.runtime.sendMessage({ type: 'settings:set', data: cfg }, resolve));
+    const { endpoint, deploymentId, apiKey } = credentials;
+    const response = await fetch(endpoint, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ deploymentId, apiKey, type: 'connection_test' }), signal: AbortSignal.timeout(12000) }); const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.message || `Apps Script retornou ${response.status}`); $('sheetsStatus').textContent = 'Conexão OK · teste POST concluído; nenhum contato ou snapshot foi enviado.';
+  } catch (error) { $('sheetsStatus').textContent = `Falha no teste: ${error.message}`; }
+};
+$('requestBackendPermission').onclick = async () => { try { const origins = ['http://localhost/*','http://127.0.0.1/*']; const granted = await chrome.permissions.request({ origins }); $('backendPermissionStatus').textContent = granted ? 'Acesso ao backend local autorizado.' : 'Acesso negado; o backend continua desativado.'; } catch (error) { $('backendPermissionStatus').textContent = `Falha ao pedir acesso: ${error.message}`; } };
+async function syncDashboardToSheets(stats = {}) {
+  if (sheetsSyncBusy || !cfg.sheetUrl || !cfg.sheetDeploymentId || !cfg.sheetApiKey) return;
+  let endpoint; try { ({ endpoint } = await sheetCredentials()); } catch { return; }
+  const payload = { total: Number(stats.processed || 0), ok: Number(stats.accepted || 0), errors: Number(stats.failed || 0), responded: Number(stats.responded || 0), typing: 0, campaignsCreated: Number(stats.campaigns || 0), contactsImported: Number(stats.contacts || 0), messagesQueued: Number(stats.messages || 0), pending: Number(stats.byState?.pending || 0), optOuts: Number(stats.optOuts || 0), deliveryRate: Number(stats.deliveryRate || 0), processed: Number(stats.processed || 0), accepted: Number(stats.accepted || 0), delivered: Number(stats.delivered || 0), read: Number(stats.read || 0), failed: Number(stats.failed || 0), blocked: Number(stats.blocked || 0), uncertain: Number(stats.uncertain || 0), simulated: Number(stats.simulated || 0), responders: Number(stats.responders || 0), responseRate: Number(stats.responseRate || 0) };
+  const cached = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:get', keys: ['v11SheetsSyncState'] }, resolve)); const state = cached?.data?.v11SheetsSyncState || {}; const hash = JSON.stringify(payload); const now = Date.now();
+  if (!state.pending && state.hash === hash && now - Number(state.lastSentAt || 0) < 300000) return; if (now - Number(state.lastAttemptAt || 0) < 60000) return;
+  const eventId = state.pending?.hash === hash ? state.pending.eventId : `dashboard-${now}-${Math.random().toString(36).slice(2,8)}`; const pending = { hash, eventId };
+  await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:set', data: { v11SheetsSyncState: { ...state, pending, lastAttemptAt: now } } }, resolve)); sheetsSyncBusy = true;
+  try { const origins = [...new Set([`${endpoint.origin}/*`, 'https://script.googleusercontent.com/*'])]; if (!await chrome.permissions.contains({ origins })) { $('sheetsStatus').textContent = 'Sincronização pausada: autorize o host no botão Testar conexão.'; return; }
+    const response = await fetch(endpoint, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { 'content-type': 'text/plain;charset=utf-8' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ deploymentId: cfg.sheetDeploymentId, apiKey: cfg.sheetApiKey, type: 'dashboard_snapshot', eventId, sentAt: new Date().toISOString(), payload }) }); const result = await response.json(); if (!response.ok || !result.ok) throw new Error(result.message || `HTTP ${response.status}`);
+    await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:set', data: { v11SheetsSyncState: { hash, lastSentAt: Date.now(), lastAttemptAt: Date.now(), pending: null } } }, resolve)); $('sheetsStatus').textContent = `Dashboard sincronizado automaticamente · ${new Date().toLocaleTimeString()}`;
+  } catch (error) { $('sheetsStatus').textContent = `Sincronização pendente: ${error.message}`; } finally { sheetsSyncBusy = false; }
+}
 $('update').onclick = async () => { try { const u = await call('/api/updates/check'); const box = $('updateBox'); box.replaceChildren(); if (!u.available) { box.textContent = u.message || 'V11 atualizada.'; return; } const title = document.createElement('b'); title.textContent = `Nova versão ${u.latestVersion} disponível. `; box.appendChild(title); try { const url = new URL(u.url); if (!['https:', 'http:'].includes(url.protocol)) throw new Error('URL inválida'); const link = document.createElement('a'); link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer'; link.textContent = 'Ver notas e atualizar'; box.appendChild(link); } catch {} const notes = document.createElement('div'); notes.textContent = u.notes || ''; box.appendChild(notes); } catch (e) { $('updateBox').textContent = e.message; } };
 $('restore').onclick = () => $('restoreFile').click(); $('restoreFile').onchange = async e => { const input = e.target; const file = input.files?.[0]; if (!file) return; input.value = ''; try { const parsed = JSON.parse(await file.text()); const envelope = parsed?.format === 'v10-backup-v1'; let localRestored = false, backendResult = null, warning = ''; if (envelope && parsed.extension) { const extensionData = { ...parsed.extension }; if (extensionData.v10ActiveDispatch?.active) extensionData.v10ActiveDispatch = { ...extensionData.v10ActiveDispatch, active: false, paused: false, stoppedAt: new Date().toISOString() }; const local = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'restore', data: extensionData }, resolve)); if (!local?.ok) throw new Error(local?.error || 'Falha ao restaurar os dados locais.'); localRestored = true; cfg = extensionData.v10Settings || cfg; loadSettingsForm(); renderScriptFields(cfg.scriptPool || []); $('scriptName').value = cfg.scriptName || ''; $('contacts').value = cfg.contacts || ''; $('batchLists').value = cfg.batchLists || ''; $('batchName').value = cfg.batchName || ''; } const backendData = envelope ? parsed.backend : (Array.isArray(parsed.contacts) ? parsed : null); if (backendData) { try { backendResult = await call('/api/backups/restore', { method: 'POST', body: backendData }); } catch (error) { warning = ` Dados de backend não restaurados: ${error.message}`; } } else if (!localRestored) throw new Error('O arquivo não contém dados de backup reconhecidos.'); const c = backendResult?.collections || {}; const summary = backendResult ? `${backendResult.restored} contatos e ${c.campaigns || 0} campanhas do backend` : (localRestored ? 'dados locais da extensão' : 'dados'); alert(`Backup restaurado: ${summary}.${warning}`); await refreshDashboard(); } catch (e) { alert(`Falha ao restaurar: ${e.message}`); } };
 $('startBatch').onclick = async () => { try { const lists = $('batchLists').value.split(/\n\s*\n/).filter(Boolean); if (!lists.length) throw new Error('Informe ao menos uma lista.'); $('contacts').value = lists[0]; switchTab('disparos'); await dispatch(lists[0]); $('batchStatus').textContent = `Primeira lista processada. ${lists.length - 1} lista(s) aguardando revisão.`; } catch (e) { $('batchStatus').textContent = e.message; } };

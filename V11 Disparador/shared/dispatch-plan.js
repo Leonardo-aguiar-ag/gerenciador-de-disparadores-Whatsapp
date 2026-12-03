@@ -14,13 +14,14 @@ export function analyzeDispatch({
   ignoreDuplicates = true,
   recentlySentPhones = [],
   requiredFields = [],
+  defaultCountry = '55',
   warmupLimit = null,
   minDelay = 15,
   maxDelay = 30,
   pauseEvery = 0,
   pauseMinutes = 0
 } = {}) {
-  const validation = analyzeContactList(contactsText, { requiredFields, scripts });
+  const validation = analyzeContactList(contactsText, { requiredFields, scripts, defaultCountry });
   const { contacts, invalidContacts, validContacts } = validation;
   const suppliedScripts = scripts.map(script => String(script ?? '').trim()).filter(Boolean);
   const validScripts = [...new Set(suppliedScripts)];

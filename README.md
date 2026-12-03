@@ -20,15 +20,15 @@ As versões estão organizadas diretamente na raiz, com nomes padronizados:
 | V8 | [`V8 Disparador`](V8%20Disparador/) | Histórico: filas em lotes |
 | V9 | [`V9 Disparador`](V9%20Disparador/) | Histórico: extensão completa e backend experimental |
 | V10 | [`V10 Disparador`](V10%20Disparador/) | **Estável: modular, persistente e testada** |
-| V11 | [`V11 Disparador`](V11%20Disparador/) | **Experimental: validação avançada, confirmação prévia e fila sequencial** |
+| V11 | [`V11 Disparador`](V11%20Disparador/) | **Experimental: validação avançada, fila resiliente, métricas/webhooks e integração Apps Script** |
 
 Cada pasta de extensão contém seu próprio `manifest.json`. A V10 e a V11 usam a estrutura modular `popup/`, `background/`, `content/`, `shared/`, `assets/` e `backend/`.
 
 ## V11 — Gerenciador de Disparadores WhatsApp
 
-A V11 é uma cópia independente da V10 com bloqueio de telefones estruturalmente inválidos, ordem FIFO, Dashboard em ordem cronológica, confirmação com resumo antes do envio e validação avançada da lista. A prévia detecta cabeçalhos, duplicatas após normalização, caracteres suspeitos e campos obrigatórios ausentes; também mostra avisos para placeholders sem valor. O backend SQLite é opcional e a extensão continua funcionando localmente com o WhatsApp Web.
+A V11 está nesta pasta do repositório original e não substitui nem apaga a V10. Além de bloquear telefones estruturalmente inválidos, mantém ordem FIFO e confirmação resumida, inclui importação CSV com merge não destrutivo, métricas distintas para aceitação/entrega/leitura/falha, webhooks Cloud API assinados, notificações, biblioteca de scripts categorizada e sincronização minimizada com Sheets via Apps Script. A prévia detecta cabeçalhos, duplicatas após normalização, caracteres suspeitos e campos obrigatórios ausentes; o backend SQLite é opcional e o modo WhatsApp Web permanece local.
 
-Para testar, extraia ou clone o repositório e carregue diretamente a pasta [`V11 Disparador`](V11%20Disparador/) em `chrome://extensions`; o `manifest.json` fica na raiz dessa pasta. Leia também a [documentação da V11](V11%20Disparador/README.md). Os testes do backend ficam em `V11 Disparador/backend` e podem ser executados com `npm test`.
+Para instalar, extraia ou clone o repositório, abra `chrome://extensions` e em **Carregar sem compactação** selecione diretamente [`V11 Disparador`](V11%20Disparador/), que contém `manifest.json` — não selecione a raiz do repositório. Leia a [documentação da V11](V11%20Disparador/README.md), inclusive as instruções de segurança para backend, webhooks e Apps Script. Os testes do backend ficam em `V11 Disparador/backend` e podem ser executados com `npm test`.
 
 ## Instalar a versão recomendada (V10)
 

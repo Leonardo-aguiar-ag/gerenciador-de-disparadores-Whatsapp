@@ -1,6 +1,6 @@
 # V11 — Gerenciador de Disparadores WhatsApp
 
-Versão independente baseada na pasta [`V10 Disparador`](https://github.com/Leonardo-aguiar-ag/gerenciador-de-disparadores-Whatsapp/tree/main/V10%20Disparador) do repositório original. O foco desta release é impedir o envio de telefones inválidos, manter a sequência da lista no Dashboard e exigir uma confirmação informada antes de iniciar qualquer fila.
+Versão V11 localizada nesta subpasta do repositório original. O foco desta release é impedir o envio de telefones inválidos, manter a sequência da lista no Dashboard e exigir uma confirmação informada antes de iniciar qualquer fila.
 
 ## Correções e mudanças da V11
 
@@ -13,13 +13,18 @@ Versão independente baseada na pasta [`V10 Disparador`](https://github.com/Leon
 - **Scripts mais previsíveis:** placeholders como `[NOME]`, `[CAMPO_1]`, `[TELEFONE]` e `[PHONE]` são substituídos de forma consistente no envio; as variações de script completam um ciclo sem repetição antes de começar outro.
 - **Detecção de erro mais específica:** avisos de número inválido são buscados em diálogos/alertas visíveis, não no texto inteiro da página, evitando confundir uma mensagem antiga com o contato atual.
 - **Correções adicionais:** data de início de warm-up inválida não produz limite `NaN`; pausas por lote não são aplicadas depois do último contato nem quando a execução já atingiu o limite do warm-up; o gráfico usa datas locais de forma consistente.
+- **Backend resiliente:** claims transacionais com leases e tokens impedem processamento concorrente; um POST iniciado que perdeu confirmação vira `uncertain`, nunca é reenviado cegamente. HTTP 429 respeita `Retry-After`/backoff e o backend retoma automaticamente no vencimento, inclusive após reinício; HTTP 408 segue para revisão manual.
+- **Importação não destrutiva:** parser CSV compartilhado lê cabeçalhos, aspas e células multilinha; merge por telefone mantém ID, histórico, campos existentes quando a nova célula está vazia, tags, consentimento e opt-out.
+- **Métricas e webhooks:** `accepted` não é exibido como entregue; estados `delivered`/`read`, falhas, bloqueios e respostas reais são separados. Eventos de status são reconciliados pelo timestamp do provedor, mesmo quando chegam fora de ordem. O webhook Cloud API verifica challenge GET, HMAC SHA-256 e deduplica eventos; respostas anteriores à entrega não contam na taxa de resposta.
+- **Google Sheets:** sincronização idempotente de métricas agregadas via Apps Script, com teste autenticado POST que não grava snapshot nem envia contatos; Código de implantação, App da Web URL e chave compartilhada ficam em Configurações.
+- **Segurança:** API do backend vinculada por padrão a `127.0.0.1`; host permissions para backend e Apps Script são opcionais e solicitadas após ação explícita.
 
 ## Instalar a extensão
 
 1. Abra `chrome://extensions` e ative **Modo do desenvolvedor**.
-2. Escolha **Carregar sem compactação** e selecione a pasta raiz deste repositório (onde está `manifest.json`).
+2. Escolha **Carregar sem compactação** e selecione a pasta `V11 Disparador` (a pasta que contém `manifest.json`), não a raiz do repositório.
 3. Abra o WhatsApp Web, autentique a sessão e confira a conexão na aba **Configurações**.
-4. Cole ou importe a lista, cadastre pelo menos um script não vazio, informe opcionalmente campos obrigatórios (por exemplo, `nome,campo_1`) e use **Pré-visualizar** para revisar bloqueios, duplicatas e avisos por registro.
+4. Cole ou importe a lista, configure o DDI padrão, cadastre pelo menos um script não vazio, informe opcionalmente campos obrigatórios (por exemplo, `nome,cidade`) e use **Pré-visualizar** para revisar bloqueios, duplicatas e avisos por registro.
 5. Clique em **Iniciar disparo**, revise os números e confirme a janela de prévia. Os inválidos são excluídos da fila.
 
 Use somente contatos que tenham autorizado o recebimento, respeite solicitações de opt-out e as regras aplicáveis da plataforma. A validação local confirma apenas o **formato estrutural** do telefone; ela não prova que o número exista, tenha WhatsApp ou pertença à pessoa indicada.
@@ -37,7 +42,15 @@ npm test
 npm start
 ```
 
-Acesse `http://localhost:3000`. A base padrão da V11 é `backend/data/v11.sqlite`. Configure `DB_FILE` para usar outro caminho. O backend pode continuar usando `V10_API_KEY` para compatibilidade com instalações existentes; defina a chave e a mesma chave na extensão antes de expor a API em uma rede.
+Acesse `http://127.0.0.1:3000`. A base padrão da V11 é `backend/data/v11.sqlite`; configure `DB_FILE` para outro caminho. O servidor carrega `.env` se existir e usa `HOST=127.0.0.1` por padrão. Mantenha o backend na máquina local; para expor em uma rede, defina uma `V10_API_KEY` longa e configure a mesma chave na extensão, além de restringir firewall/TLS.
+
+### WhatsApp Cloud API e webhooks
+
+Para webhooks reais, configure `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` e `WHATSAPP_API_VERSION` no `.env`. Em Meta, informe o callback HTTPS público/proxy para `/webhooks/whatsapp`, o verify token correspondente e assine eventos de mensagens/status. O backend valida `X-Hub-Signature-256`; **não exponha a porta local diretamente à internet**. Use um proxy HTTPS autenticado/restrito. Sem Cloud API, a V11 Web não confirma entrega/leitura nem interpreta respostas inbound.
+
+### Google Sheets
+
+Siga [`integrations/apps-script/README.md`](./integrations/apps-script/README.md) e cole [`Code.gs`](./integrations/apps-script/Code.gs) no Apps Script vinculado à planilha. Na extensão, abra **Configurações → Google Sheets · Apps Script**, informe Código de implantação, App da Web URL e chave compartilhada. **Testar conexão** usa POST autenticado sem gravar snapshots; a sincronização posterior envia apenas métricas numéricas agregadas, nunca dados de contato. A chave salva no navegador não é segredo forte contra quem controla o perfil local.
 
 ## Testes
 
@@ -46,7 +59,7 @@ cd backend
 npm test
 ```
 
-Os testes cobrem sintaxe e manifesto da extensão, parsing de CSV/TXT, reconhecimento de cabeçalho, duplicatas após normalização, bloqueio de telefones suspeitos, campos obrigatórios, prévia sem envio, fila estável, reenvios recentes, estimativas e os fluxos existentes do backend.
+Os testes cobrem sintaxe e manifesto da extensão, CSV/TXT com aspas/células multilinha, reconhecimento de cabeçalho, merge idempotente sem perda de consentimento/histórico, webhooks HMAC e deduplicados, métricas, categorias de scripts, duplicatas, bloqueio de telefones suspeitos, leases e concorrência.
 
 ## Estrutura
 

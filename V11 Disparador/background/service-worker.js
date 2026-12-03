@@ -69,6 +69,30 @@ async function scheduleMaintenanceAlarms() {
   if (!chrome.alarms?.create) return;
   chrome.alarms.create('v10-update-check', { periodInMinutes: 1440 });
   chrome.alarms.create('v10-weekly-backup', { periodInMinutes: 10080, delayInMinutes: 5 });
+  chrome.alarms.create('v11-notification-poll', { periodInMinutes: 1 });
+}
+
+async function pollBackendNotifications() {
+  if (!chrome.notifications?.create) return;
+  const stored = await chrome.storage.local.get('v11NotificationCursor');
+  const cursor = Number(stored.v11NotificationCursor || 0);
+  const result = await api(`/api/notifications?after=${cursor}`);
+  let latest = cursor;
+  for (const event of result.data || []) {
+    const id = Number(event.id) || 0;
+    if (id <= cursor) continue;
+    try {
+      await chrome.notifications.create(`v11-${id}`, {
+        type: 'basic',
+        iconUrl: chrome.runtime.getURL('assets/foto%20perfil.jpeg'),
+        title: String(event.title || 'Atualização V11').slice(0, 120),
+        message: String(event.body || '').slice(0, 240),
+        priority: 1
+      });
+      latest = Math.max(latest, id);
+    } catch (error) { console.warn('[V11] notificação indisponível; será repetida:', error.message); break; }
+  }
+  if (latest > cursor) await chrome.storage.local.set({ v11NotificationCursor: latest });
 }
 
 async function createWeeklyBackup() {
@@ -93,6 +117,10 @@ if (chrome.alarms?.onAlarm?.addListener) chrome.alarms.onAlarm.addListener(async
   if (alarm.name === 'v10-weekly-backup') {
     try { await createWeeklyBackup(); console.log('[V11][service-worker→downloads] backup semanal criado'); }
     catch (error) { console.warn('[V11] backup semanal:', error.message); }
+  }
+  if (alarm.name === 'v11-notification-poll') {
+    try { await pollBackendNotifications(); }
+    catch (error) { console.warn('[V11] notificações do backend:', error.message); }
   }
 });
 

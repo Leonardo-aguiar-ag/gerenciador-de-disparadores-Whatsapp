@@ -1,4 +1,3 @@
-// @ts-nocheck
 import fs from 'node:fs';
 import { createDb, normalizePhone, now, makeId, json } from './db.js';
 
