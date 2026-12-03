@@ -62,6 +62,17 @@ test('popup referencia somente IDs existentes e não reinjeta content scripts', 
   assert.match(popup, /Não foi possível comunicar com a extensão dentro do WhatsApp Web/);
 });
 
+test('Dashboard oferece envio explícito dos registros visíveis para a planilha', () => {
+  const html = fs.readFileSync(path.join(root, 'popup/popup.html'), 'utf8');
+  const popup = fs.readFileSync(path.join(root, 'popup/popup.js'), 'utf8');
+  assert.match(html, /id="btn-enviar-planilha"/);
+  assert.match(html, /aba ContactLogs/);
+  assert.match(popup, /function visibleContactLogs\(\)/);
+  assert.match(popup, /type: 'contact_log'/);
+  assert.match(popup, /window\.confirm\(`Enviar/);
+  assert.match(popup, /contacts\.length > 500/);
+});
+
 test('configuração do Apps Script valida e persiste os campos antes dos botões confirmarem sucesso', () => {
   const html = fs.readFileSync(path.join(root, 'popup/popup.html'), 'utf8');
   const popup = fs.readFileSync(path.join(root, 'popup/popup.js'), 'utf8');

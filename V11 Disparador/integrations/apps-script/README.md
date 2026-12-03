@@ -1,6 +1,6 @@
 # Receptor de snapshots do Dashboard V11 (Google Apps Script)
 
-Este endpoint recebe somente snapshots minimizados com métricas numéricas agregadas e os grava na aba `DashboardEvents`. Não envie contatos individuais, nomes, telefones, scripts, conteúdo de mensagens, texto livre, listas ou qualquer dado pessoal. A chave de autenticação não é gravada na planilha.
+Este endpoint recebe snapshots agregados na aba `DashboardEvents` e, somente após o clique explícito em **Salvar Contatos na Planilha**, registros visíveis do Dashboard na aba `ContactLogs`. A chave de autenticação nunca é gravada na planilha.
 
 ## 1. Criar a planilha e o projeto
 
@@ -51,7 +51,7 @@ curl -L 'https://script.google.com/macros/s/SEU_ID_DE_IMPLANTACAO/exec' \
   --data '{"deploymentId":"SEU_DEPLOYMENT_ID","apiKey":"SUA_CHAVE","type":"connection_test"}'
 ```
 
-A resposta bem-sucedida do teste é JSON com `ok: true` e `status: "ok"`. Uma chamada POST `dashboard_snapshot` válida responde `status: "accepted"`; a repetição do mesmo `eventId` responde `status: "duplicate"` sem inserir outra linha. A propriedade `status` no JSON representa o estado lógico da operação: o Apps Script `ContentService` não permite definir diretamente o código HTTP da resposta.
+A resposta bem-sucedida do teste é JSON com `ok: true` e `status: "ok"`. O botão **Salvar Contatos na Planilha** envia no máximo 500 registros visíveis por chamada como `contact_log`; nomes e telefones são dados pessoais e devem ser tratados conforme a política de acesso e retenção da sua planilha. Uma chamada POST `dashboard_snapshot` válida responde `status: "accepted"`; a repetição do mesmo `eventId` responde `status: "duplicate"` sem inserir outra linha. A propriedade `status` no JSON representa o estado lógico da operação: o Apps Script `ContentService` não permite definir diretamente o código HTTP da resposta.
 
 Formato de POST esperado:
 
@@ -79,4 +79,4 @@ O endpoint compara `deploymentId` com `V11_DEPLOYMENT_ID` e `apiKey` com `V11_SH
 
 A chave guardada localmente na extensão **não é um segredo forte contra alguém que controla o perfil/navegador do usuário**: essa pessoa pode inspecionar ou extrair configurações locais e enviar chamadas por conta própria. Trate-a como uma barreira básica de autenticação, restrinja o acesso à planilha e revogue/rotacione a chave se houver suspeita de exposição. Para impedir execução sem login interativo, a implantação pode precisar permitir acesso público; isso torna especialmente importante usar uma chave aleatória e proteger a URL e a planilha.
 
-O endpoint foi projetado para **não receber dados pessoais**. A extensão sincroniza snapshots agregados automaticamente quando o Dashboard é aberto/atualizado, em intervalos limitados, e só após conceder a permissão opcional do host pelo botão de teste. Usa POST com `text/plain` para evitar preflight CORS; o Apps Script lê o JSON em `e.postData.contents`. A resposta cross-origin depende do comportamento de redirect/CORS do Web App Google no Chrome; valide no navegador da extensão antes de produção e, se a política CORS bloquear a leitura, use um proxy HTTPS controlado em vez de expor uma chave em GET. Não inclua contatos, nomes, telefones, scripts, mensagens, conteúdo de conversas ou outros dados pessoais no snapshot. Os snapshots são armazenados na planilha da sua conta Google; aplique controles de acesso e retenção adequados.
+O endpoint recebe dados pessoais **somente no fluxo explícito `contact_log`**; os snapshots automáticos continuam sem dados pessoais. A extensão sincroniza snapshots agregados automaticamente quando o Dashboard é aberto/atualizado, em intervalos limitados, e só após conceder a permissão opcional do host pelo botão de teste. Usa POST com `text/plain` para evitar preflight CORS; o Apps Script lê o JSON em `e.postData.contents`. A resposta cross-origin depende do comportamento de redirect/CORS do Web App Google no Chrome; valide no navegador da extensão antes de produção e, se a política CORS bloquear a leitura, use um proxy HTTPS controlado em vez de expor uma chave em GET. Não inclua contatos, nomes, telefones, scripts, mensagens, conteúdo de conversas ou outros dados pessoais no snapshot. Os snapshots são armazenados na planilha da sua conta Google; aplique controles de acesso e retenção adequados.

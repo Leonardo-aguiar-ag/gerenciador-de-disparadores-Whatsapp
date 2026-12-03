@@ -11,7 +11,7 @@ const sheet = {
   setFrozenRows() {},
   getRange(row, column) {
     return {
-      setValues(values) { rows.splice(0, rows.length, ...values); },
+      setValues(values) { if (row === 1) rows.splice(0, rows.length, ...values); else rows.push(...values); },
       setFrozenRows() {},
       getValues() { return [rows[row - 1] || []]; },
       createTextFinder(value) {
@@ -90,4 +90,22 @@ test('Apps Script armazena snapshot e deduplica retries pelo eventId', () => {
   assert.equal(rows.length, 2, 'um cabeçalho e uma única linha de snapshot');
   assert.equal(rows[1][2], 'dashboard-test-1');
   assert.equal(rows[1][rows[0].indexOf('responseRate')], 7.92);
+});
+
+test('Apps Script armazena contatos somente no fluxo explícito e deduplica retries', () => {
+  rows.splice(0, rows.length);
+  const contacts = [{ name: 'Maria', phone: '5585999999999', status: 'OK', variant: '', time: '12:00:00' }];
+  const payload = { deploymentId: 'deploy-1', apiKey: 'shared-key', type: 'contact_log', eventId: 'contacts-test-1', sentAt: new Date().toISOString(), payload: contacts };
+  const first = invoke(payload);
+  const second = invoke(payload);
+  assert.equal(first.status, 'accepted');
+  assert.equal(second.status, 'duplicate');
+  assert.equal(rows.length, 2, 'cabeçalho e uma linha na aba de contatos');
+  assert.equal(rows[1][4], 'Maria');
+});
+
+test('Apps Script rejeita payload de contatos acima do limite', () => {
+  const contacts = Array.from({ length: 501 }, (_, i) => ({ name: String(i), phone: '55' + i }));
+  const result = invoke({ deploymentId: 'deploy-1', apiKey: 'shared-key', type: 'contact_log', eventId: 'contacts-too-many', sentAt: new Date().toISOString(), payload: contacts });
+  assert.equal(result.code, 'invalid_contacts');
 });

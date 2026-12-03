@@ -264,6 +264,35 @@ $('theme').onclick = async () => { cfg.theme = document.body.classList.contains(
 $('finishOnboarding').onclick = async () => { cfg.onboardingDone = true; $('onboarding').style.display = 'none'; await saveSettings(true); };
 $('backup').onclick = async () => { try { const local = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'backup' }, resolve)); if (!local?.ok) throw new Error(local?.error || 'Não foi possível criar o backup local.'); let backend = null; let backendNote = 'O backend estava indisponível; foram salvos somente os dados desta extensão.'; try { const remote = await call('/api/backups', { method: 'POST', body: {} }); backend = remote.data || remote; backendNote = 'Dados locais e do backend incluídos.'; } catch {} const payload = { format: 'v10-backup-v1', createdAt: new Date().toISOString(), extension: local.data || {}, backend }; const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })); a.download = `v10-backup-${localDateKey()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); msg(`backup baixado em JSON. ${backendNote}`); } catch (e) { msg(e.message, true); } };
 $('exportLogs').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(allLogs, null, 2)], { type: 'application/json' })); a.download = 'logs-v11.json'; a.click(); };
+
+function visibleContactLogs() {
+  const query = ($('logSearch').value || '').toLowerCase(); const now = Date.now();
+  const start = currentFilter === 'today' ? new Date().setHours(0, 0, 0, 0) : currentFilter === 'yesterday' ? new Date(new Date().setHours(0, 0, 0, 0) - 86400000).getTime() : currentFilter === '7' ? now - 7 * 86400000 : currentFilter === '30' ? now - 30 * 86400000 : 0;
+  const end = currentFilter === 'yesterday' ? new Date(new Date().setHours(0, 0, 0, 0)).getTime() : Infinity;
+  return allLogs.filter(x => { const time = Date.parse(x.created_at || '') || 0; return time >= start && time < end && (!query || JSON.stringify(x).toLowerCase().includes(query)); }).map(x => {
+    const detail = x.details || {};
+    return { name: String(detail.name || '').slice(0, 200), phone: String(detail.phone || '').slice(0, 40), status: String(detail.status || x.event || '').slice(0, 80), variant: String(detail.variant || '').slice(0, 200), time: String(x.created_at || '').slice(0, 40) };
+  }).filter(x => x.phone || x.name);
+}
+$('btn-enviar-planilha').onclick = async () => {
+  const btn = $('btn-enviar-planilha'); const contacts = visibleContactLogs();
+  if (!contacts.length) { msg('Nenhum contato visível para enviar à planilha.', true); return; }
+  if (contacts.length > 500) { msg('Limite de 500 contatos por envio atingido; refine o filtro do Dashboard.', true); return; }
+  let credentials;
+  try { credentials = sheetCredentials(); } catch (error) { msg(`Configure o Google Sheets antes de enviar: ${error.message}`, true); return; }
+  if (!window.confirm(`Enviar ${contacts.length} contato(s) para a planilha?`)) return;
+  btn.disabled = true; btn.textContent = 'ENVIANDO…';
+  try {
+    const origins = [...new Set([`${credentials.endpoint.origin}/*`, 'https://script.googleusercontent.com/*'])];
+    if (!await requestSheetPermission(origins)) throw new Error('A permissão de host foi negada.');
+    cfg = collectSettings(); await persistSettings();
+    const eventId = `contacts-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const response = await fetch(credentials.endpoint, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { 'content-type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ deploymentId: credentials.deploymentId, apiKey: credentials.apiKey, type: 'contact_log', eventId, sentAt: new Date().toISOString(), payload: contacts }), signal: AbortSignal.timeout(15000) });
+    const result = await response.json(); if (!response.ok || !result.ok) throw new Error(result.message || `Apps Script retornou ${response.status}`);
+    msg(`${result.status === 'duplicate' ? 'Envio já registrado' : 'Sucesso'}: ${contacts.length} contato(s) salvos na planilha.`);
+  } catch (error) { msg(`Falha ao salvar contatos: ${error.message}`, true); }
+  finally { btn.disabled = false; btn.textContent = 'SALVAR CONTATOS NA PLANILHA'; }
+};
 $('clearLogs').onclick = async () => { const cutoff = Date.now(); await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:set', data: { v10LogsHiddenBefore: cutoff } }, resolve)); allLogs = []; renderLogs(); await refreshLocalDashboard(); msg('visualização limpa; histórico salvo preservado'); };
 $('markLogs').onclick = async () => { const result = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:get', keys: ['v10DispatchLogs'] }, resolve)); const logs = result?.data?.v10DispatchLogs || []; const visible = new Set(allLogs.map(x => `${x.created_at}|${x.event}|${x.details?.phone || ''}`)); const updated = logs.map(x => visible.has(`${x.created_at}|${x.event}|${x.details?.phone || ''}`) ? { ...x, reviewed: true } : x); await new Promise(resolve => chrome.runtime.sendMessage({ type: 'storage:set', data: { v10DispatchLogs: updated } }, resolve)); await refreshLocalDashboard(); msg(`${visible.size} registro(s) marcado(s) como revisado(s)`); };
 $('openScripts').onclick = () => switchTab('scripts');

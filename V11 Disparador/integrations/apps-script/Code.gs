@@ -3,7 +3,9 @@
  * Não registre payloads brutos nem inclua dados pessoais neste endpoint.
  */
 var V11_SHEET_NAME = 'DashboardEvents';
+var V11_CONTACT_SHEET_NAME = 'ContactLogs';
 var V11_MAX_BODY_CHARS = 16384;
+var V11_MAX_CONTACTS_PER_REQUEST = 500;
 var V11_METRIC_COLUMNS = [
   'total',
   'ok',
@@ -28,6 +30,7 @@ var V11_METRIC_COLUMNS = [
   'responseRate'
 ];
 var V11_HEADERS = ['receivedAt', 'deploymentId', 'eventId', 'sentAt'].concat(V11_METRIC_COLUMNS);
+var V11_CONTACT_HEADERS = ['receivedAt', 'deploymentId', 'eventId', 'sentAt', 'name', 'phone', 'status', 'variant', 'time'];
 
 /** GET não transporta credenciais; teste autenticado usa POST text/plain. */
 function doGet(e) {
@@ -77,8 +80,11 @@ function doPost(e) {
       testLock.releaseLock();
     }
   }
+  if (body.type === 'contact_log') {
+    return v11StoreContactLog(body);
+  }
   if (body.type !== 'dashboard_snapshot') {
-    return v11Json({ ok: false, status: 'error', code: 'invalid_type', message: 'type deve ser dashboard_snapshot.' });
+    return v11Json({ ok: false, status: 'error', code: 'invalid_type', message: 'type deve ser dashboard_snapshot ou contact_log.' });
   }
   if (typeof body.eventId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(body.eventId)) {
     return v11Json({ ok: false, status: 'error', code: 'invalid_event_id', message: 'eventId deve conter de 1 a 128 caracteres alfanuméricos, ponto, hífen, sublinhado ou dois-pontos.' });
@@ -121,6 +127,53 @@ function doPost(e) {
   } finally {
     lock.releaseLock();
   }
+}
+
+
+function v11StoreContactLog(body) {
+  if (typeof body.eventId !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(body.eventId)) {
+    return v11Json({ ok: false, status: 'error', code: 'invalid_event_id', message: 'eventId inválido.' });
+  }
+  if (typeof body.sentAt !== 'string' || body.sentAt.length > 40 || isNaN(Date.parse(body.sentAt))) {
+    return v11Json({ ok: false, status: 'error', code: 'invalid_sent_at', message: 'sentAt inválido.' });
+  }
+  var contacts = body.payload;
+  if (!Array.isArray(contacts) || contacts.length === 0 || contacts.length > V11_MAX_CONTACTS_PER_REQUEST) {
+    return v11Json({ ok: false, status: 'error', code: 'invalid_contacts', message: 'payload deve conter de 1 a 500 contatos.' });
+  }
+  var normalized = [];
+  for (var i = 0; i < contacts.length; i++) {
+    var contact = contacts[i];
+    if (!contact || typeof contact !== 'object' || Array.isArray(contact)) {
+      return v11Json({ ok: false, status: 'error', code: 'invalid_contact', message: 'Cada contato deve ser um objeto.' });
+    }
+    var allowed = ['name', 'phone', 'status', 'variant', 'time'];
+    var keys = Object.keys(contact);
+    for (var k = 0; k < keys.length; k++) if (allowed.indexOf(keys[k]) === -1) return v11Json({ ok: false, status: 'error', code: 'contact_field_not_allowed', message: 'Campo de contato não permitido: ' + keys[k] + '.' });
+    var row = [];
+    for (var f = 0; f < allowed.length; f++) {
+      var value = contact[allowed[f]] == null ? '' : contact[allowed[f]];
+      if (typeof value !== 'string' || value.length > 200) return v11Json({ ok: false, status: 'error', code: 'invalid_contact_field', message: 'Campos de contato devem ser textos de até 200 caracteres.' });
+      row.push(value);
+    }
+    if (!row[0] && !row[1]) return v11Json({ ok: false, status: 'error', code: 'invalid_contact', message: 'Informe nome ou telefone.' });
+    normalized.push(row);
+  }
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return v11Json({ ok: false, status: 'error', code: 'busy', message: 'Endpoint ocupado; tente novamente.' });
+  try {
+    var spreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    if (!spreadsheet) return v11Json({ ok: false, status: 'error', code: 'spreadsheet_unavailable', message: 'Vincule este projeto Apps Script à planilha.' });
+    var sheet = spreadsheet.getSheetByName(V11_CONTACT_SHEET_NAME);
+    if (!sheet) sheet = spreadsheet.insertSheet(V11_CONTACT_SHEET_NAME);
+    if (sheet.getLastRow() === 0) { sheet.getRange(1, 1, 1, V11_CONTACT_HEADERS.length).setValues([V11_CONTACT_HEADERS]); sheet.setFrozenRows(1); }
+    else { var existing = sheet.getRange(1, 1, 1, V11_CONTACT_HEADERS.length).getValues()[0]; for (var h = 0; h < V11_CONTACT_HEADERS.length; h++) if (existing[h] !== V11_CONTACT_HEADERS[h]) return v11Json({ ok: false, status: 'error', code: 'sheet_schema_mismatch', message: 'A aba ContactLogs possui esquema incompatível.' }); }
+    if (sheet.getLastRow() > 1 && sheet.getRange(2, 3, sheet.getLastRow() - 1, 1).createTextFinder(body.eventId).matchEntireCell(true).useRegularExpression(false).findNext()) return v11Json({ ok: true, status: 'duplicate', code: 'duplicate_event', eventId: body.eventId });
+    var rows = normalized.map(function(contact) { return [new Date(), body.deploymentId, body.eventId, body.sentAt].concat(contact); });
+    sheet.getRange(sheet.getLastRow() + 1, 1, rows.length, V11_CONTACT_HEADERS.length).setValues(rows);
+    return v11Json({ ok: true, status: 'accepted', code: 'contacts_stored', eventId: body.eventId, count: rows.length });
+  } catch (err) { return v11Json({ ok: false, status: 'error', code: 'storage_error', message: 'Não foi possível armazenar os contatos.' }); }
+  finally { lock.releaseLock(); }
 }
 
 /** Confere credenciais contra as Script Properties; nunca persiste a chave recebida. */
