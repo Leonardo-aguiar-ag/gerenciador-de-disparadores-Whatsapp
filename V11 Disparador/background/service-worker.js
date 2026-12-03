@@ -105,7 +105,7 @@ async function createWeeklyBackup() {
 
 chrome.runtime.onInstalled.addListener(async () => {
   const current = await settings();
-  await chrome.storage.local.set({ v10Settings: current, v10Version: '11.0.0' });
+  await chrome.storage.local.set({ v10Settings: current, v10Version: '11.0.1' });
   await scheduleMaintenanceAlarms();
 });
 chrome.runtime.onStartup.addListener(() => scheduleMaintenanceAlarms());

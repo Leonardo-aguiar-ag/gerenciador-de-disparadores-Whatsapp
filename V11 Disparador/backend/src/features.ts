@@ -260,7 +260,7 @@ export async function handleFeatureRoute(req: IncomingMessage, res: ServerRespon
     const stats = metrics(db);
     if (url.pathname === '/api/metrics') { reply(res, 200, stats); return true; }
     const byStateRows = db.prepare('SELECT state, COUNT(*) AS count FROM messages GROUP BY state').all() as Array<{ state: string; count: number }>;
-    reply(res, 200, { version: '11.0.0', ...stats, byState: Object.fromEntries(byStateRows.map(item => [item.state, Number(item.count)])), mode: process.env.WHATSAPP_TOKEN ? 'cloud_api' : 'simulation' });
+    reply(res, 200, { version: '11.0.1', ...stats, byState: Object.fromEntries(byStateRows.map(item => [item.state, Number(item.count)])), mode: process.env.WHATSAPP_TOKEN ? 'cloud_api' : 'simulation' });
     return true;
   }
   if (url.pathname === '/api/notifications' && method === 'GET') {

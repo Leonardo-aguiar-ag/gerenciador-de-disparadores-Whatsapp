@@ -11,7 +11,7 @@ try { process.loadEnvFile(); } catch { /* .env opcional; variáveis do processo 
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const REPOSITORY = process.env.GITHUB_REPOSITORY || 'Leonardo-aguiar-ag/V11-Disparador';
-const VERSION = '11.0.0';
+const VERSION = '11.0.1';
 let queueControl: 'running' | 'paused' | 'stopped' = 'running';
 const db = createDb();
 recoverExpiredMessages(db);

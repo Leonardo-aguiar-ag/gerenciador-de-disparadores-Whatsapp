@@ -118,7 +118,7 @@ if (!window.__v10WhatsAppAdapterInstalled) {
       return true;
     }
     if (message.type === 'whatsapp:ping') {
-      sendResponse({ ok: true, data: { ...detectConnection(), version: '11.0.0' } });
+      sendResponse({ ok: true, data: { ...detectConnection(), version: '11.0.1' } });
       return true;
     }
     if (message.type === 'whatsapp:simulate') {
