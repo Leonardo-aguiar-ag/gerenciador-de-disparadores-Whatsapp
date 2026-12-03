@@ -495,12 +495,13 @@ $('verifyConnection').onclick = async () => { try { const tab = await whatsappTa
 function sheetCredentials() {
   const rawUrl = $('sheetUrl').value.trim(); const apiKey = $('sheetApiKey').value;
   if (!rawUrl || !apiKey) throw new Error('Informe App da Web URL e chave compartilhada.');
-  const endpoint = new URL(rawUrl); if (endpoint.protocol !== 'https:' || endpoint.hostname !== 'script.google.com' || !/\/macros\/s\/[^/]+\/exec$/.test(endpoint.pathname)) throw new Error('Use a URL HTTPS publicada do Apps Script, normalmente terminada em /macros/s/ID/exec.');
+  const endpoint = new URL(rawUrl); if (endpoint.protocol !== 'https:' || endpoint.hostname !== 'script.google.com' || !/\/macros\/s\/[^/]+\/exec$/.test(endpoint.pathname)) throw new Error('Use uma URL HTTPS publicada do Apps Script, normalmente terminada em /macros/s/ID/exec.');
   const pathId = endpoint.pathname.match(/\/macros\/s\/([^/]+)\/exec$/)?.[1]; const deploymentId = $('sheetDeploymentId').value.trim() || pathId || '';
   if (!deploymentId) throw new Error('Informe o Código de implantação do Web App.');
   if (!$('sheetDeploymentId').value.trim()) $('sheetDeploymentId').value = deploymentId;
   return { endpoint, deploymentId, apiKey };
 }
+function requestSheetPermission(origins) { return chrome.permissions?.request ? chrome.permissions.request({ origins }) : Promise.resolve(true); }
 $('saveSheets').onclick = async () => { try { sheetCredentials(); cfg = collectSettings(); await persistSettings(); msg('configuração do Sheets salva localmente'); } catch (error) { msg(`Falha ao salvar: ${error.message}`, true); } };
 $('testSheets').onclick = async () => {
   $('sheetsStatus').textContent = 'Solicitando acesso e testando…';
@@ -509,7 +510,7 @@ $('testSheets').onclick = async () => {
     credentials = sheetCredentials();
     const origins = [...new Set([`${credentials.endpoint.origin}/*`, 'https://script.googleusercontent.com/*'])];
     // A solicitação começa sincronamente no gesto do usuário, como exige a API de permissões.
-    permissionRequest = chrome.permissions.request({ origins });
+    permissionRequest = requestSheetPermission(origins);
   } catch (error) { $('sheetsStatus').textContent = `Falha no teste: ${error.message}`; return; }
   try {
     if (!await permissionRequest) throw new Error('A permissão de host foi negada. Nenhuma chamada foi feita.');

@@ -76,6 +76,8 @@ test('configuração do Apps Script valida e persiste os campos antes dos botõe
   assert.match(popup, /\$\('saveSheets'\)\.onclick[\s\S]*?sheetCredentials\(\)[\s\S]*?persistSettings\(\)/);
   assert.match(popup, /\$\('testSheets'\)\.onclick = async/);
   assert.match(popup, /\$\('testSheets'\)\.onclick[\s\S]*?persistSettings\(\)[\s\S]*?method: 'POST'/);
+  assert.match(popup, /function requestSheetPermission\(origins\)/);
+  assert.match(popup, /chrome\.permissions\?\.request \? chrome\.permissions\.request\(\{ origins \}\) : Promise\.resolve\(true\)/);
   assert.match(popup, /function persistSettings\(\)/);
   assert.match(popup, /Não foi possível salvar as configurações/);
 });
