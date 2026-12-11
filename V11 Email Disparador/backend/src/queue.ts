@@ -197,10 +197,11 @@ async function processQueueImpl(db: DatabaseSync, modeFilter: string | undefined
         signal: AbortSignal.timeout(30_000)
       });
       const raw = await response.text();
-      let payload: { id?: string; error?: { message?: string; code?: number }; message?: string } = {};
+      let payload: { id?: string; name?: string; error?: { message?: string; code?: number | string }; message?: string } = {};
       try { payload = JSON.parse(raw) as typeof payload; } catch { /* Resposta não reconhecida é ambígua após POST. */ }
       if (!response.ok) {
-        failure = `Email API ${response.status}${payload.error?.code ? ` · código ${payload.error.code}` : ''}`;
+        const providerReason = payload.error?.message || payload.message || payload.name;
+        failure = `Email API ${response.status}${payload.error?.code ? ` · código ${payload.error.code}` : ''}${providerReason ? ` · ${providerReason}` : ''}`;
         if (response.status === 429 && item.attempts < item.max_attempts) {
           finalState = 'pending';
           retryAt = retryTime(response.headers.get('retry-after'), item.attempts);
