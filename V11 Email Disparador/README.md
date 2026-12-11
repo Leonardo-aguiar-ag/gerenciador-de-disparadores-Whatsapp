@@ -26,4 +26,8 @@ Use somente destinatários que autorizaram o recebimento, mantenha opt-outs e cu
 3. Inicie o backend em `127.0.0.1:3000`, autorize o backend local e configure o remetente/API.
 4. Importe uma lista com `email;nome;campo1` ou uma coluna `email`/`e-mail`, revise a prévia e confirme o envio.
 
+### Iniciar sem PowerShell
+
+No Windows, basta dar duplo clique no arquivo **Iniciar Disparador de Email.bat**, localizado nesta pasta. Na primeira execução ele instala as dependências e compila o backend automaticamente; nas próximas, apenas inicia o servidor. Mantenha a janela aberta enquanto usar a extensão.
+
 A pasta não altera a V11 do WhatsApp.
