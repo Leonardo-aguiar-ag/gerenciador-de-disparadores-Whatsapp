@@ -92,9 +92,43 @@ $('verifyConnection').onclick = verifyConnection;
 function switchTab(name) { document.querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x.dataset.target === name)); document.querySelectorAll('.aba').forEach(x => x.classList.toggle('active', x.id === name)); }
 document.querySelectorAll('.tab-btn').forEach(btn => btn.onclick = () => { switchTab(btn.dataset.target); if (btn.dataset.target === 'dashboard') refreshDashboard(); });
 
+async function loadProviderConfiguration() {
+  try {
+    const provider = await call('/api/provider/config');
+    $('providerApiKey').value = '';
+    $('emailFrom').value = provider.from || cfg.emailFrom || '';
+    $('emailApiUrl').value = provider.apiUrl || 'https://api.resend.com/emails';
+    $('emailSubject').value = provider.subject || '';
+    $('providerStatus').textContent = provider.configured ? 'API configurada · chave não exibida por segurança.' : 'Ainda não configurado.';
+  } catch (error) { $('providerStatus').textContent = `Backend indisponível: ${error.message}`; }
+}
+function providerFormValues() {
+  const apiKey = $('providerApiKey').value.trim();
+  const from = $('emailFrom').value.trim();
+  const apiUrl = $('emailApiUrl').value.trim();
+  const subject = $('emailSubject').value.trim();
+  if (!from) throw new Error('Informe o remetente.');
+  if (!apiKey && !cfg.providerConfigured) throw new Error('Informe a API key.');
+  if (!/^https?:\/\//i.test(apiUrl)) throw new Error('A URL da API deve começar com http:// ou https://.');
+  return { apiKey, from, apiUrl, subject };
+}
+async function saveProviderConfiguration(showMessage = true) {
+  const values = providerFormValues();
+  const result = await call('/api/provider/config', { method: 'POST', body: values });
+  cfg.providerConfigured = Boolean(result.configured);
+  cfg.emailFrom = result.from || values.from;
+  if (showMessage) msg('configuração do provedor salva no backend local');
+  $('providerApiKey').value = '';
+  $('providerStatus').textContent = result.configured ? 'Configuração salva · chave protegida.' : 'Remetente salvo; API key ainda não configurada.';
+  return result;
+}
+$('saveProvider').onclick = async () => { try { await saveProviderConfiguration(); } catch (error) { $('providerStatus').textContent = `Falha: ${error.message}`; msg(error.message, true); } };
+$('testProvider').onclick = async () => { try { const result = await saveProviderConfiguration(false); $('providerStatus').textContent = result.configured ? 'Configuração válida e API key recebida pelo backend.' : 'Remetente válido, mas falta API key.'; } catch (error) { $('providerStatus').textContent = `Falha: ${error.message}`; } };
+
 async function load() {
   const result = await new Promise(r => chrome.runtime.sendMessage({ type: 'settings:get' }, r));
   cfg = result?.data || {};
+  await loadProviderConfiguration();
   $('onboarding').style.display = cfg.onboardingDone ? 'none' : 'block';
   document.body.classList.toggle('light-mode', cfg.theme === 'light');
   cfg.mode = 'email_api'; loadSettingsForm(); renderScriptFields(cfg.scriptPool || []); $('scriptName').value = cfg.scriptName || ''; $('contacts').value = cfg.contacts || ''; $('batchLists').value = cfg.batchLists || ''; $('batchName').value = cfg.batchName || ''; loadProfiles();
@@ -110,7 +144,7 @@ function loadSettingsForm() {
   $('scriptCategory').value = cfg.scriptCategory || ''; $('scriptProduct').value = cfg.scriptProduct || ''; $('scriptPurpose').value = cfg.scriptPurpose || '';
   document.querySelectorAll('.weekday').forEach(x => x.checked = (cfg.weekdays || [1,2,3,4,5]).includes(Number(x.value))); updateDispatchControls();
 }
-function collectSettings() { const minDelay = Math.max(15, Math.min(30, Number($('minDelay').value) || 15)); const maxDelay = Math.max(minDelay, Math.min(30, Number($('maxDelay').value) || 30)); $('minDelay').value = minDelay; $('maxDelay').value = maxDelay; return { ...cfg, mode: 'email_api', minDelay, maxDelay, pauseEvery: Number($('pauseEvery').value), pauseMinutes: Number($('pauseMinutes').value), businessEnabled: $('businessEnabled').checked, businessStart: $('businessStart').value, businessEnd: $('businessEnd').value, weekdays: [...document.querySelectorAll('.weekday:checked')].map(x => Number(x.value)), ignoreDuplicates: $('ignoreDuplicates').checked, sentDays: Number($('sentDays').value), warmupEnabled: $('warmupEnabled').checked, warmupStart: $('warmupStart').value, emailFrom: $('emailFrom').value.trim(), sheetDeploymentId: $('sheetDeploymentId').value.trim(), sheetUrl: $('sheetUrl').value.trim(), sheetApiKey: $('sheetApiKey').value, scriptCategory: $('scriptCategory').value.trim(), scriptProduct: $('scriptProduct').value.trim(), scriptPurpose: $('scriptPurpose').value.trim(), scriptPool: getScriptPool(), scriptName: $('scriptName').value, contacts: $('contacts').value, batchLists: $('batchLists').value, batchName: $('batchName').value, filters: { ...(cfg.filters || {}), query: $('logSearch').value || '' } }; }
+function collectSettings() { const minDelay = Math.max(15, Math.min(30, Number($('minDelay').value) || 15)); const maxDelay = Math.max(minDelay, Math.min(30, Number($('maxDelay').value) || 30)); $('minDelay').value = minDelay; $('maxDelay').value = maxDelay; return { ...cfg, mode: 'email_api', minDelay, maxDelay, pauseEvery: Number($('pauseEvery').value), pauseMinutes: Number($('pauseMinutes').value), businessEnabled: $('businessEnabled').checked, businessStart: $('businessStart').value, businessEnd: $('businessEnd').value, weekdays: [...document.querySelectorAll('.weekday:checked')].map(x => Number(x.value)), ignoreDuplicates: $('ignoreDuplicates').checked, sentDays: Number($('sentDays').value), warmupEnabled: $('warmupEnabled').checked, warmupStart: $('warmupStart').value, sheetDeploymentId: $('sheetDeploymentId').value.trim(), sheetUrl: $('sheetUrl').value.trim(), sheetApiKey: $('sheetApiKey').value, scriptCategory: $('scriptCategory').value.trim(), scriptProduct: $('scriptProduct').value.trim(), scriptPurpose: $('scriptPurpose').value.trim(), scriptPool: getScriptPool(), scriptName: $('scriptName').value, contacts: $('contacts').value, batchLists: $('batchLists').value, batchName: $('batchName').value, filters: { ...(cfg.filters || {}), query: $('logSearch').value || '' } }; }
 async function persistSettings() { const response = await new Promise(resolve => chrome.runtime.sendMessage({ type: 'settings:set', data: cfg }, resolve)); if (!response?.ok) throw new Error(response?.error || 'Não foi possível salvar as configurações.'); cfg = response.data || cfg; return cfg; }
 async function saveSettings(silent = false) { cfg = collectSettings(); await persistSettings(); if (!silent) msg('configurações salvas'); }
 let draftSaveTimer = null;

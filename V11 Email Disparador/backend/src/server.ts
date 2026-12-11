@@ -17,6 +17,35 @@ const db = createDb();
 recoverExpiredMessages(db);
 let retryWakeTimer: NodeJS.Timeout | null = null;
 const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../public');
+const providerEnvFile = path.resolve(process.env.EMAIL_ENV_FILE || '.env');
+
+function publicProviderConfig() {
+  return {
+    configured: Boolean(process.env.EMAIL_PROVIDER_API_KEY),
+    apiUrl: process.env.EMAIL_API_URL || 'https://api.resend.com/emails',
+    from: process.env.EMAIL_FROM || '',
+    subject: process.env.EMAIL_SUBJECT || ''
+  };
+}
+
+function saveProviderEnv(values: Record<string, string>) {
+  const existing = fs.existsSync(providerEnvFile) ? fs.readFileSync(providerEnvFile, 'utf8') : '';
+  const lines = existing.split(/\r?\n/);
+  const managed = new Set(['EMAIL_PROVIDER_API_KEY', 'EMAIL_FROM', 'EMAIL_API_URL', 'EMAIL_SUBJECT']);
+  const updated = new Set<string>();
+  const output = lines.map(line => {
+    const match = line.match(/^\s*([A-Z0-9_]+)\s*=/);
+    if (!match || !managed.has(match[1]) || values[match[1]] === undefined) return line;
+    updated.add(match[1]);
+    return `${match[1]}=${values[match[1]]}`;
+  });
+  for (const key of managed) {
+    if (values[key] !== undefined && !updated.has(key)) output.push(`${key}=${values[key]}`);
+  }
+  fs.mkdirSync(path.dirname(providerEnvFile), { recursive: true });
+  fs.writeFileSync(providerEnvFile, output.join('\n').replace(/\n+$/, '') + '\n', { mode: 0o600 });
+}
+
 
 function send(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
   const payload = JSON.stringify(body);
@@ -73,6 +102,27 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
   try {
     if (await handleFeatureRoute(req, res, db, url)) return;
     if (method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true, version: VERSION, service: 'v11-email-backend', database: 'sqlite', queue: db.prepare("SELECT COUNT(*) count FROM messages WHERE state IN ('pending','processing')").get().count });
+    if (method === 'GET' && url.pathname === '/api/provider/config') return send(res, 200, publicProviderConfig());
+    if (method === 'POST' && url.pathname === '/api/provider/config') {
+      const b = await body(req);
+      const current = publicProviderConfig();
+      const apiKey = String(b.apiKey ?? '').trim();
+      const from = String(b.from ?? current.from).trim();
+      const apiUrl = String(b.apiUrl ?? current.apiUrl).trim();
+      const subject = String(b.subject ?? current.subject).trim();
+      if (apiKey && apiKey.length < 10) return error(res, 400, 'A chave da API parece curta demais.');
+      const fromAddress = from.match(/<([^>]+)>/)?.[1] || from;
+      if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(fromAddress)) return error(res, 400, 'Informe um remetente válido.');
+      let parsedUrl: URL;
+      try { parsedUrl = new URL(apiUrl); } catch { return error(res, 400, 'URL da API inválida.'); }
+      if (!['http:', 'https:'].includes(parsedUrl.protocol)) return error(res, 400, 'A URL da API deve usar HTTP ou HTTPS.');
+      if (apiKey) process.env.EMAIL_PROVIDER_API_KEY = apiKey;
+      process.env.EMAIL_FROM = from;
+      process.env.EMAIL_API_URL = apiUrl;
+      process.env.EMAIL_SUBJECT = subject;
+      saveProviderEnv({ EMAIL_PROVIDER_API_KEY: process.env.EMAIL_PROVIDER_API_KEY || '', EMAIL_FROM: from, EMAIL_API_URL: apiUrl, EMAIL_SUBJECT: subject });
+      return send(res, 200, { ok: true, ...publicProviderConfig() });
+    }
     if (method === 'GET' && url.pathname === '/api/contacts') { const q = `%${url.searchParams.get('q') || ''}%`; const data = rows('SELECT * FROM contacts WHERE name LIKE ? OR email LIKE ? ORDER BY updated_at DESC LIMIT 500', q, q).map(contactRow); return send(res, 200, { data }); }
     if (method === 'POST' && url.pathname === '/api/contacts') { const b = await body(req); const email = normalizeEmail(b.email); if (!isValidEmail(email)) return error(res, 400, 'E-mail inválido. Use DDI + DDD + endereço.'); const existing: any = db.prepare('SELECT * FROM contacts WHERE email=?').get(email); const t = now(); if (existing) { db.prepare('UPDATE contacts SET name=?, fields=?, tags=?, updated_at=? WHERE id=?').run(b.name || existing.name, json(b.fields || {}), json(b.tags || []), t, existing.id); return send(res, 200, contactRow(db.prepare('SELECT * FROM contacts WHERE id=?').get(existing.id))); } const id = makeId('ct'); db.prepare('INSERT INTO contacts(id,email,name,fields,tags,consent_source,consent_at,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)').run(id, email, b.name || '', json(b.fields || {}), json(b.tags || []), b.consentSource || null, b.consentSource ? t : null, t, t); return send(res, 201, contactRow(db.prepare('SELECT * FROM contacts WHERE id=?').get(id))); }
     if (method === 'GET' && url.pathname === '/api/scripts') { const data = db.prepare('SELECT * FROM script_versions ORDER BY script_id, version DESC').all().map((x: any) => ({ ...x, content: parse(x.content, []) })); return send(res, 200, { data }); }

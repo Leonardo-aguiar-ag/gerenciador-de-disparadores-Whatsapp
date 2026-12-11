@@ -20,6 +20,12 @@ test('health e validação básica de e-mail', async () => {
   assert.equal(p.body.valid,2); assert.equal(p.body.invalid,1); assert.equal(p.body.duplicates,1);
 });
 
+test('configuração do provedor aceita remetente, não retorna a API key e expõe apenas estado seguro', async () => {
+  const saved=await request('/api/provider/config',{method:'POST',body:JSON.stringify({apiKey:'re_test_provider_key_123',from:'Armarinho <sender@example.com>',apiUrl:'https://api.resend.com/emails',subject:'Teste'})});
+  assert.equal(saved.body.ok,true); assert.equal(saved.body.configured,true); assert.equal(saved.body.from,'Armarinho <sender@example.com>'); assert.equal('apiKey' in saved.body,false);
+  const read=await request('/api/provider/config'); assert.equal(read.body.configured,true); assert.equal('apiKey' in read.body,false); assert.equal(read.body.apiUrl,'https://api.resend.com/emails'); delete process.env.EMAIL_PROVIDER_API_KEY;
+});
+
 test('fila simula sem credencial e respeita opt-out', async () => {
   const c=await request('/api/import/commit',{method:'POST',body:JSON.stringify({rows:[{email:'ana@example.com',name:'Ana'},{email:'bia@example.com',name:'Bia'}]})});
   assert.equal(c.body.created,2);
@@ -32,7 +38,7 @@ test('fila simula sem credencial e respeita opt-out', async () => {
 });
 
 test('envio real usa contrato Resend-compatible e registra accepted', async () => {
-  process.env.EMAIL_PROVIDER_API_KEY='test-key'; process.env.EMAIL_FROM='Teste <sender@example.com>'; process.env.EMAIL_API_URL='http://provider.test/emails';
+  process.env.EMAIL_PROVIDER_API_KEY='test-key'; process.env.EMAIL_FROM='Teste <sender@example.com>'; process.env.EMAIL_API_URL='http://provider.test/emails'; process.env.EMAIL_SUBJECT='';
   const original=globalThis.fetch; let received;
   globalThis.fetch=async (url, options) => {
     if (String(url)==='http://provider.test/emails') { received={url, options, body:JSON.parse(options.body)}; return new Response(JSON.stringify({id:'email_provider_1'}),{status:200,headers:{'content-type':'application/json'}}); }
