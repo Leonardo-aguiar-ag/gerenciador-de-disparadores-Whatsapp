@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import nodemailer from 'nodemailer';
 import type { DatabaseSync } from 'node:sqlite';
 import { log, makeId, now, notify, reconcileProviderStatus } from './db.js';
 
@@ -158,7 +159,9 @@ async function processQueueImpl(db: DatabaseSync, modeFilter: string | undefined
     }
     if (!claim.item) break;
     const item = claim.item;
-    const simulation = modeFilter === 'simulation' || item.mode === 'simulation' || !process.env.EMAIL_PROVIDER_API_KEY;
+    const provider = process.env.EMAIL_PROVIDER || 'resend';
+    const configured = provider === 'gmail' ? Boolean(process.env.EMAIL_SMTP_USER && process.env.EMAIL_SMTP_PASS) : Boolean(process.env.EMAIL_PROVIDER_API_KEY);
+    const simulation = modeFilter === 'simulation' || item.mode === 'simulation' || !configured;
     if (simulation) {
       const simClaim = db.prepare(`UPDATE messages SET state='simulated', error='simulation: nenhum envio real foi feito', next_attempt_at=NULL,
         lease_owner=NULL, lease_token=NULL, lease_expires_at=NULL, locked_at=NULL, updated_at=?
@@ -184,40 +187,33 @@ async function processQueueImpl(db: DatabaseSync, modeFilter: string | undefined
     let retryAt: string | null = null;
     let failure = 'Resultado da solicitação não pôde ser confirmado.';
     try {
-      const apiUrl = process.env.EMAIL_API_URL || 'https://api.resend.com/emails';
       const sender = process.env.EMAIL_FROM;
-      if (!sender) throw new Error('EMAIL_FROM não configurado.');
+      if (!sender) throw new Error('Remetente não configurado.');
       const lines = String(item.body || '').split(/\r?\n/);
       const subject = process.env.EMAIL_SUBJECT || lines.shift()?.slice(0, 180) || 'Mensagem';
       const textBody = lines.join('\n') || String(item.body || '');
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${process.env.EMAIL_PROVIDER_API_KEY}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ from: sender, to: [item.to_email], subject, text: textBody, html: textBody.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>') }),
-        signal: AbortSignal.timeout(30_000)
-      });
-      const raw = await response.text();
-      let payload: { id?: string; name?: string; error?: { message?: string; code?: number | string }; message?: string } = {};
-      try { payload = JSON.parse(raw) as typeof payload; } catch { /* Resposta não reconhecida é ambígua após POST. */ }
-      if (!response.ok) {
-        const providerReason = payload.error?.message || payload.message || payload.name;
-        failure = `Email API ${response.status}${payload.error?.code ? ` · código ${payload.error.code}` : ''}${providerReason ? ` · ${providerReason}` : ''}`;
-        if (response.status === 429 && item.attempts < item.max_attempts) {
-          finalState = 'pending';
-          retryAt = retryTime(response.headers.get('retry-after'), item.attempts);
-          failure += ' · retry agendado conforme Retry-After/backoff';
-        } else if (response.status === 408) {
-          finalState = 'uncertain';
-          failure += ' · resultado ambíguo; confirme no provedor antes de reenviar';
-        } else {
-          finalState = response.status >= 400 && response.status < 500 ? 'failed' : 'uncertain';
-        }
-      } else if (payload.id) {
-        providerMessageId = payload.id;
-        finalState = 'accepted';
-        failure = '';
+      const html = textBody.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
+      if (provider === 'gmail') {
+        const transport = nodemailer.createTransport({ host: process.env.EMAIL_SMTP_HOST || 'smtp.gmail.com', port: Number(process.env.EMAIL_SMTP_PORT || 465), secure: true, auth: { user: process.env.EMAIL_SMTP_USER, pass: process.env.EMAIL_SMTP_PASS }, connectionTimeout: 30_000, greetingTimeout: 30_000, socketTimeout: 30_000 });
+        const sent = await transport.sendMail({ from: sender, to: item.to_email, subject, text: textBody, html });
+        providerMessageId = sent.messageId || null;
+        finalState = providerMessageId ? 'accepted' : 'uncertain';
+        failure = providerMessageId ? '' : 'Gmail aceitou a conexão, mas não retornou identificador da mensagem.';
+        transport.close();
       } else {
-        failure = 'Resposta HTTP positiva sem identificador do e-mail; confirme no provedor antes de reenviar.';
+        const apiUrl = process.env.EMAIL_API_URL || 'https://api.resend.com/emails';
+        const response = await fetch(apiUrl, { method: 'POST', headers: { authorization: `Bearer ${process.env.EMAIL_PROVIDER_API_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ from: sender, to: [item.to_email], subject, text: textBody, html }), signal: AbortSignal.timeout(30_000) });
+        const raw = await response.text();
+        let payload: { id?: string; name?: string; error?: { message?: string; code?: number | string }; message?: string } = {};
+        try { payload = JSON.parse(raw) as typeof payload; } catch { /* Resposta não reconhecida é ambígua após POST. */ }
+        if (!response.ok) {
+          const providerReason = payload.error?.message || payload.message || payload.name;
+          failure = `Email API ${response.status}${payload.error?.code ? ` · código ${payload.error.code}` : ''}${providerReason ? ` · ${providerReason}` : ''}`;
+          if (response.status === 429 && item.attempts < item.max_attempts) { finalState = 'pending'; retryAt = retryTime(response.headers.get('retry-after'), item.attempts); failure += ' · retry agendado conforme Retry-After/backoff'; }
+          else if (response.status === 408) { finalState = 'uncertain'; failure += ' · resultado ambíguo; confirme no provedor antes de reenviar'; }
+          else finalState = response.status >= 400 && response.status < 500 ? 'failed' : 'uncertain';
+        } else if (payload.id) { providerMessageId = payload.id; finalState = 'accepted'; failure = ''; }
+        else failure = 'Resposta HTTP positiva sem identificador do e-mail; confirme no provedor antes de reenviar.';
       }
     } catch (cause) {
       failure = cause instanceof Error ? cause.message.slice(0, 500) : 'Falha de rede sem confirmação de resultado.';

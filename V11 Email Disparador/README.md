@@ -4,7 +4,9 @@ Versão independente baseada na V11 do disparador original. Preserva prévia con
 
 ## Envio real
 
-O backend envia por uma API HTTP compatível com Resend. Configure `EMAIL_PROVIDER_API_KEY`, `EMAIL_FROM` e, se necessário, `EMAIL_API_URL` no `.env`. Sem a chave, o modo simulação continua disponível e nunca faz envio real. A primeira linha do script é usada como assunto quando `EMAIL_SUBJECT` não estiver configurado; o restante é enviado como texto e HTML escapado.
+O modo mais simples é escolher **Gmail pessoal** na aba Configurações. Ative a verificação em duas etapas da conta Google, crie uma senha de aplicativo e informe o Gmail e essa senha no disparador. A senha normal do Google não funciona e nunca deve ser colocada na extensão. O backend usa SMTP seguro do Gmail (`smtp.gmail.com`, porta 465) e guarda a credencial somente no `.env` local.
+
+Também é possível escolher **Resend / API HTTP** e configurar `EMAIL_PROVIDER_API_KEY`, `EMAIL_FROM` e `EMAIL_API_URL`. Sem uma credencial válida, o modo simulação continua disponível. A primeira linha do script é usada como assunto quando `EMAIL_SUBJECT` não estiver configurado; o restante é enviado como texto e HTML escapado.
 
 ```shell
 cd backend

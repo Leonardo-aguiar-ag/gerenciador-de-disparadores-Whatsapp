@@ -10,6 +10,7 @@ let dispatchPaused = false;
 let dashboardSource = 'local';
 let currentDashboardMetrics = {};
 let sheetsSyncBusy = false;
+if ($('profileImage')) $('profileImage').onerror = () => { $('profileImage').style.display = 'none'; };
 const call = (path, options = {}) => new Promise((resolve, reject) => chrome.runtime.sendMessage({ type: 'backend', path, options: { ...options, body: options.body == null ? undefined : JSON.stringify(options.body) } }, r => r?.ok ? resolve(r.data) : reject(new Error(r?.error || 'Backend indisponível'))));
 const msg = (text, error = false) => { $('status').textContent = ` ${text}`; $('status').style.color = error ? 'var(--bad)' : 'var(--ok)'; };
 const clock = formatDuration;
@@ -92,25 +93,40 @@ $('verifyConnection').onclick = verifyConnection;
 function switchTab(name) { document.querySelectorAll('.tab-btn').forEach(x => x.classList.toggle('active', x.dataset.target === name)); document.querySelectorAll('.aba').forEach(x => x.classList.toggle('active', x.id === name)); }
 document.querySelectorAll('.tab-btn').forEach(btn => btn.onclick = () => { switchTab(btn.dataset.target); if (btn.dataset.target === 'dashboard') refreshDashboard(); });
 
+function updateProviderFields() {
+  const gmail = $('providerType').value === 'gmail';
+  $('providerSecretLabel').textContent = gmail ? 'Senha de aplicativo do Google' : 'API key';
+  $('providerApiKey').placeholder = gmail ? '16 caracteres da senha de aplicativo' : 're_xxxxxxxxxxxxxxxxx';
+  $('providerApiUrlLabel').style.display = gmail ? 'none' : '';
+  $('emailApiUrl').style.display = gmail ? 'none' : '';
+  $('providerHint').textContent = gmail ? 'Ative a verificação em duas etapas no Google e crie uma senha de aplicativo. Nunca use a senha normal.' : 'Use uma API key do Resend e um remetente autorizado pelo provedor.';
+}
+$('providerType').onchange = updateProviderFields;
 async function loadProviderConfiguration() {
   try {
     const provider = await call('/api/provider/config');
+    $('providerType').value = provider.provider || 'resend';
+    cfg.provider = provider.provider || 'resend';
+    cfg.providerConfigured = Boolean(provider.configured);
+    updateProviderFields();
     $('providerApiKey').value = '';
     $('emailFrom').value = provider.from || cfg.emailFrom || '';
     $('emailApiUrl').value = provider.apiUrl || 'https://api.resend.com/emails';
     $('emailSubject').value = provider.subject || '';
+    updateProviderFields();
     $('providerStatus').textContent = provider.configured ? 'API configurada · chave não exibida por segurança.' : 'Ainda não configurado.';
-  } catch (error) { $('providerStatus').textContent = `Backend indisponível: ${error.message}`; }
+  } catch (error) { updateProviderFields(); $('providerStatus').textContent = `Backend indisponível: ${error.message}`; }
 }
 function providerFormValues() {
+  const provider = $('providerType').value;
   const apiKey = $('providerApiKey').value.trim();
   const from = $('emailFrom').value.trim();
   const apiUrl = $('emailApiUrl').value.trim();
   const subject = $('emailSubject').value.trim();
   if (!from) throw new Error('Informe o remetente.');
   if (!apiKey && !cfg.providerConfigured) throw new Error('Informe a API key.');
-  if (!/^https?:\/\//i.test(apiUrl)) throw new Error('A URL da API deve começar com http:// ou https://.');
-  return { apiKey, from, apiUrl, subject };
+  if (provider === 'resend' && !/^https?:\/\//i.test(apiUrl)) throw new Error('A URL da API deve começar com http:// ou https://.');
+  return { provider, apiKey, from, apiUrl, subject };
 }
 async function saveProviderConfiguration(showMessage = true) {
   const values = providerFormValues();

@@ -20,10 +20,12 @@ const publicDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const providerEnvFile = path.resolve(process.env.EMAIL_ENV_FILE || '.env');
 
 function publicProviderConfig() {
+  const provider = process.env.EMAIL_PROVIDER || 'resend';
   return {
-    configured: Boolean(process.env.EMAIL_PROVIDER_API_KEY),
+    provider,
+    configured: provider === 'gmail' ? Boolean(process.env.EMAIL_SMTP_PASS && process.env.EMAIL_SMTP_USER) : Boolean(process.env.EMAIL_PROVIDER_API_KEY),
     apiUrl: process.env.EMAIL_API_URL || 'https://api.resend.com/emails',
-    from: process.env.EMAIL_FROM || '',
+    from: process.env.EMAIL_FROM || process.env.EMAIL_SMTP_USER || '',
     subject: process.env.EMAIL_SUBJECT || ''
   };
 }
@@ -31,7 +33,7 @@ function publicProviderConfig() {
 function saveProviderEnv(values: Record<string, string>) {
   const existing = fs.existsSync(providerEnvFile) ? fs.readFileSync(providerEnvFile, 'utf8') : '';
   const lines = existing.split(/\r?\n/);
-  const managed = new Set(['EMAIL_PROVIDER_API_KEY', 'EMAIL_FROM', 'EMAIL_API_URL', 'EMAIL_SUBJECT']);
+  const managed = new Set(['EMAIL_PROVIDER', 'EMAIL_PROVIDER_API_KEY', 'EMAIL_FROM', 'EMAIL_API_URL', 'EMAIL_SUBJECT', 'EMAIL_SMTP_HOST', 'EMAIL_SMTP_PORT', 'EMAIL_SMTP_USER', 'EMAIL_SMTP_PASS']);
   const updated = new Set<string>();
   const output = lines.map(line => {
     const match = line.match(/^\s*([A-Z0-9_]+)\s*=/);
@@ -106,21 +108,32 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     if (method === 'POST' && url.pathname === '/api/provider/config') {
       const b = await body(req);
       const current = publicProviderConfig();
+      const provider = b.provider === 'gmail' ? 'gmail' : 'resend';
       const apiKey = String(b.apiKey ?? '').trim();
       const from = String(b.from ?? current.from).trim();
       const apiUrl = String(b.apiUrl ?? current.apiUrl).trim();
       const subject = String(b.subject ?? current.subject).trim();
-      if (apiKey && apiKey.length < 10) return error(res, 400, 'A chave da API parece curta demais.');
       const fromAddress = from.match(/<([^>]+)>/)?.[1] || from;
       if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(fromAddress)) return error(res, 400, 'Informe um remetente válido.');
-      let parsedUrl: URL;
-      try { parsedUrl = new URL(apiUrl); } catch { return error(res, 400, 'URL da API inválida.'); }
-      if (!['http:', 'https:'].includes(parsedUrl.protocol)) return error(res, 400, 'A URL da API deve usar HTTP ou HTTPS.');
-      if (apiKey) process.env.EMAIL_PROVIDER_API_KEY = apiKey;
+      if (provider === 'gmail') {
+        if (!/^[^\s@]+@gmail\.com$/i.test(fromAddress)) return error(res, 400, 'No modo Gmail, use um endereço @gmail.com.');
+        if (apiKey && apiKey.replace(/\s/g, '').length < 12) return error(res, 400, 'Informe a senha de aplicativo do Google.');
+        if (apiKey) process.env.EMAIL_SMTP_PASS = apiKey.replace(/\s/g, '');
+        process.env.EMAIL_SMTP_USER = fromAddress;
+        process.env.EMAIL_SMTP_HOST = 'smtp.gmail.com';
+        process.env.EMAIL_SMTP_PORT = '465';
+      } else {
+        if (apiKey && apiKey.length < 10) return error(res, 400, 'A chave da API parece curta demais.');
+        let parsedUrl: URL;
+        try { parsedUrl = new URL(apiUrl); } catch { return error(res, 400, 'URL da API inválida.'); }
+        if (!['http:', 'https:'].includes(parsedUrl.protocol)) return error(res, 400, 'A URL da API deve usar HTTP ou HTTPS.');
+        if (apiKey) process.env.EMAIL_PROVIDER_API_KEY = apiKey;
+      }
+      process.env.EMAIL_PROVIDER = provider;
       process.env.EMAIL_FROM = from;
       process.env.EMAIL_API_URL = apiUrl;
       process.env.EMAIL_SUBJECT = subject;
-      saveProviderEnv({ EMAIL_PROVIDER_API_KEY: process.env.EMAIL_PROVIDER_API_KEY || '', EMAIL_FROM: from, EMAIL_API_URL: apiUrl, EMAIL_SUBJECT: subject });
+      saveProviderEnv({ EMAIL_PROVIDER: provider, EMAIL_PROVIDER_API_KEY: process.env.EMAIL_PROVIDER_API_KEY || '', EMAIL_FROM: from, EMAIL_API_URL: apiUrl, EMAIL_SUBJECT: subject, EMAIL_SMTP_HOST: process.env.EMAIL_SMTP_HOST || '', EMAIL_SMTP_PORT: process.env.EMAIL_SMTP_PORT || '', EMAIL_SMTP_USER: process.env.EMAIL_SMTP_USER || '', EMAIL_SMTP_PASS: process.env.EMAIL_SMTP_PASS || '' });
       return send(res, 200, { ok: true, ...publicProviderConfig() });
     }
     if (method === 'GET' && url.pathname === '/api/contacts') { const q = `%${url.searchParams.get('q') || ''}%`; const data = rows('SELECT * FROM contacts WHERE name LIKE ? OR email LIKE ? ORDER BY updated_at DESC LIMIT 500', q, q).map(contactRow); return send(res, 200, { data }); }
