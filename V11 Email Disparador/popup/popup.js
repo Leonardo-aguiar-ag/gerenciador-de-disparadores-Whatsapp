@@ -118,7 +118,6 @@ async function saveProviderConfiguration(showMessage = true) {
   cfg.providerConfigured = Boolean(result.configured);
   cfg.emailFrom = result.from || values.from;
   if (showMessage) msg('configuração do provedor salva no backend local');
-  $('providerApiKey').value = '';
   $('providerStatus').textContent = result.configured ? 'Configuração salva · chave protegida.' : 'Remetente salvo; API key ainda não configurada.';
   return result;
 }
