@@ -3,7 +3,7 @@
   "name": "Gerenciador de Disparadores por E-mail V11",
   "version": "11.0.4",
   "description": "Prévia confirmada, validação de e-mails, fila sequencial e envio por API de e-mail.",
-  "permissions": ["storage", "tabs", "alarms", "notifications", "downloads", "permissions"],
+  "permissions": ["storage", "tabs", "alarms", "notifications", "downloads"],
   "action": {"default_popup": "popup/popup.html"},
   "background": {"service_worker": "background/service-worker.js", "type": "module"},
   "host_permissions": ["http://localhost/*", "http://127.0.0.1/*"],
