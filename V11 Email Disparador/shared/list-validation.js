@@ -1,0 +1,14 @@
+import { isValidPhone, parseContactList } from './phone.js';
+const EMAIL_HEADERS = new Set(['email','mail','emailaddress','enderecoemail','e-mail']);
+const label = value => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'');
+const normalizeField = value => { const key=label(String(value??'').replace(/^\[|\]$/g,'')); if(['nome','name','contato','contact'].includes(key)) return 'name'; if(['email','mail','emailaddress','e-mail'].includes(key)) return 'email'; const m=key.match(/^(?:campo|field)(\d+)$/); return m?`campo_${m[1]}`:key; };
+const valueOf=(c,k)=>k==='name'?c.name:k==='email'?c.phone:c.fields?.[k];
+const issue=(c,severity,code,message)=>{const a=severity==='error'?c.errors:c.warnings;if(!a.some(x=>x.code===code))a.push({severity,code,message});};
+export function analyzeContactList(text,{requiredFields=[],scripts=[]}={}){
+ const parsed=parseContactList(text); const required=[...(Array.isArray(requiredFields)?requiredFields:String(requiredFields??'').split(/[;,\n]/))].map(normalizeField).filter(Boolean).filter(x=>x!=='email');
+ const templateFields=[...new Set([...scripts].flatMap(s=>[...String(s??'').matchAll(/\[([A-Z0-9_]+)\]/gi)].map(m=>normalizeField(m[1])).filter(x=>x&&x!=='email')))];
+ const seen=new Map(); const rows=parsed.map((source,i)=>({...source,recordNumber:i+1,isHeader:false,duplicateOf:null,errors:[],warnings:[]}));
+ rows.forEach((c,i)=>{const raw=String(c.rawPhone??'').trim();const normalized=label(raw); if(i===0&&EMAIL_HEADERS.has(normalized)){c.isHeader=true;c.valid=false;c.status='HEADER';return;} if(!raw)issue(c,'error','email_missing','E-mail vazio.'); else if(!isValidPhone(raw))issue(c,'error','email_format','E-mail fora do formato estrutural aceito.'); for(const k of required)if(!String(valueOf(c,k)??'').trim())issue(c,'error','required_field_missing',`Campo obrigatório vazio: ${k}.`); if(c.valid&&c.phone){if(seen.has(c.phone)){c.duplicateOf=seen.get(c.phone);issue(c,'warning','duplicate_email',`E-mail duplicado do registro ${c.duplicateOf}.`);}else seen.set(c.phone,c.recordNumber);} for(const k of templateFields)if(!String(valueOf(c,k)??'').trim())issue(c,'warning','template_field_missing',`O script usa [${k.toUpperCase()}], mas o campo está vazio.`); c.valid=c.errors.length===0;c.status=c.valid?(c.warnings.length?'AVISO':'OK'):'ERRO';});
+ const headerRows=rows.filter(x=>x.isHeader), contacts=rows.filter(x=>!x.isHeader), validContacts=contacts.filter(x=>x.valid), invalidContacts=contacts.filter(x=>!x.valid), duplicateContacts=contacts.filter(x=>x.duplicateOf!=null), warningContacts=contacts.filter(x=>x.warnings.length);
+ return {rows,contacts,headerRows,validContacts,invalidContacts,duplicateContacts,warningContacts,requiredFields:required,counts:{records:contacts.length,valid:validContacts.length,invalid:invalidContacts.length,headers:headerRows.length,duplicates:duplicateContacts.length,warnings:warningContacts.length}};
+}
